@@ -2,13 +2,14 @@
 
 Started 2026-12-12. Everything lives in `D:\Recomp\Tenchu - Fatal Shadows (USA)\`:
 the disc image `SLUS-21129 (1.00).iso`, `disc\` (files taken from it),
-`tenchurecomp\` (this code), `shots\` (screenshots). Not a git repo yet.
+`tenchurecomp\` (this code), `shots\` (screenshots). Git repo at the game folder
+(public: ADHD-TISM/Tenchu-Fatal-Shadows-Recomp; the user pushes).
 
 Runtime and tools were copied from the WRC recomp
 (`Downloads\Compressed\WRC - World Rally Championship (USA)\wrcrecomp`, release
 v0.1.8) and changed only where Tenchu needed it. Many WRC-only parts are still
-in the runtime (wrc.ini name, autopilot, WRC widescreen hook, window title):
-they are inert for Tenchu but should be renamed or removed later.
+in the runtime (autopilot, WRC's ee_hook bodies in main.c): inert for Tenchu. The names
+(tenchu.ini, window title) and widescreen are Tenchu's now.
 
 ## Build and run
 
@@ -208,9 +209,28 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
 - The exit dump now lists INTC handlers with run counts, pending bits,
   in_intr and in_idle.
 
+## State 2026-12-13 (afternoon): play, combat, widescreen
+
+- Play route `work/route_play.txt` (route_walk2 + attacks, jumps, crouch, items to frame 13040):
+  Rin fights a guard, dies, "Mission Failed", Quit, the save prompt. Exit 0, no warnings.
+  Real time (silent): 0 slow frames in the level, 1 underrun, EE work 2.4 ms per frame.
+- Syscall 0x63 (fn 138070, a0=15, result unused) answers 0 silently; MMI1 PADDUW/PSUBUW/
+  PADDUH/PSUBUH added. A full route run now logs no warnings.
+- **Widescreen** (tenchu.ini `widescreen=0|1|21:9|32:9`, F1 menu). The game has no option.
+  - x aspect at 0x4fd8d4 (fn 12eef0 sets 1.0 once; view builders 12f5c0, 1f7160, 1f8970,
+    1fe010 read it each frame). ws_sync (main.c, each vblank) writes 4/3 / ratio there,
+    only over 1.0 or our own last value.
+  - The main view's clip box width (`lui 0x4400` = 512.0f at 0x12f738, 3rd matrix of fn
+    12f5c0) comes from ws_clip_width(): recomp_ee.py CONST_PATCH. Without it the sides are
+    culled.
+  - Where to look came from the PCSX2 community widescreen pnach for this disc (0.75 / 684.0).
+  - Checked headless at 16:9 and 21:9 (frame 9450, more lanterns on the sides, no empty
+    edges); 4:3 frames stay byte-identical. The HUD and menus stretch (as with the pnach).
+  - Not checked: cutscenes in widescreen, 32:9.
+- recomp_ee.py: WRC's HOOKS removed (none was a Tenchu function start).
+
 ## Next
 
-- See what follows the logos (movie, title screen); find the route to the menu.
-- Rename WRC leftovers: wrc.ini -> tenchu.ini, window title, log names.
-- Check syscall 0x63 and MMI 70000c28.
-- Sound: K2SoundDriver key-ons, SPU_WAV check.
+- Hand test (the user): window, pad, sound, widescreen.
+- Widescreen: check cutscenes; perhaps keep the HUD at 4:3.
+- Mission 1 beyond the first fight: a route that sneaks and does a stealth kill.

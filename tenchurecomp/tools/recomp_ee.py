@@ -425,6 +425,7 @@ def emit_simple(i):
     if op == 12: return setd(rt, f'{D(rs)} & {imm:#x}')
     if op == 13: return setd(rt, f'{D(rs)} | {imm:#x}')
     if op == 14: return setd(rt, f'{D(rs)} ^ {imm:#x}')
+    if op == 15 and i.a in CONST_PATCH: return setd(rt, SX(CONST_PATCH[i.a]))
     if op == 15: return setd(rt, SX(f'{(imm << 16):#x}u'))
     if op == 0x10:
         if rs == 0: return setd(rt, SX(f'cop0_read({rd})'))
@@ -490,10 +491,11 @@ def cond(i):
 
 # functions that start with a call to the runtime's ee_hook(addr) (runtime/main.c),
 # which may adjust their arguments or run the body itself (a nonzero return skips it)
-HOOKS = {0x001609b0,   # main.c ee_hook: camera aspect setter (21:9, 32:9)
-         0x001608a0,   # main.c ee_hook: camera aspect and field of view setter (21:9, 32:9)
-         0x0015abf0,   # main.c ee_hook: game fatal error (logs the message)
-         0x001618e0}   # main.c ee_hook: the lens-flare pixel query (answered from a row cache)
+# WRC's four hooks (0x1609b0, 0x1608a0, 0x15abf0, 0x1618e0) are WRC addresses: none is a Tenchu function
+# start, so they never fired here; removed so a later regeneration cannot hook an unrelated Tenchu function.
+HOOKS = set()
+# lui constants the runtime supplies instead (an expression giving the 32-bit value)
+CONST_PATCH = {0x0012f738: 'ws_clip_width()'}   # Tenchu: the clip box width (512.0f) of the main 3D view, widened for widescreen (main.c)
 
 def callexpr(t, entries):
     if t in entries: return f'f_{t:08x}();'

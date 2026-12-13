@@ -245,41 +245,29 @@ static void ws_camera(void) {
     ee.fpr[12].f = (float)an / (float)ad;
 }
 
-/* Widescreen: WRC has its own option (Options > Graphics > widescreen). With it on,
- * the game draws anamorphic 16:9 into its 4:3 frame; a 16:9 presentation then shows
- * the right shapes. The settings block (header 0x01000098, as in SETTINGS.DAT) is
- * pointed to by the global at 0x22dd84; the widescreen word is at +0x28 (found by an
- * EE RAM diff with the option off and on, 2026-12-04). Called each vblank (kernel.c):
- * a change of wrc.ini / our menu's setting is written into the game; a change made in
- * the game's own menu is taken over by our setting; the picture follows the game. */
+/* Widescreen (Tenchu has no option of its own: tenchu.ini / the F1 menu choose it). The game keeps
+ * the projection's x and y aspect at 0x4fd8d4 / 0x4fd8d8 (set once by fn 12eef0: 1.0 and 0.625) and
+ * its four view builders (fn 12f5c0, 1f7160, 1f8970, 1fe010) read them every frame. A smaller x aspect
+ * draws the picture narrower, so a wide presentation shows the right shapes with more on the sides.
+ * The main view's clip box (512.0f wide at 0x12f738, a lui the recompiler hands to ws_clip_width)
+ * grows by the same factor, or the sides would stay empty. Where to look came from the PCSX2
+ * community widescreen patch for this disc (it writes 0.75 and 684.0). Called each vblank (kernel.c). */
+static float ws_xaspect(void) {
+    int mode = ws_active(); if (mode == WS_OFF) return 1.0f;
+    int an, ad; ws_aspect(mode, &an, &ad);
+    return (4.0f * ad) / (3.0f * an);
+}
+u32 ws_clip_width(void) {
+    float w = 512.0f / ws_xaspect(); u32 u; memcpy(&u, &w, 4); return u;
+}
 void ws_sync(void) {
-    /* WRC's settings block at its global 0x22dd84: those addresses mean nothing in Tenchu.
-       Off until Tenchu's own widescreen setting is found. */
-    { static const int wrc_only = 1; if (wrc_only) { g_ws_active = -1; return; } }
-    static int last_cfg = -1, last_game = -1;
-    u32 p = mr32(0x0022dd84u);
-    if (p < 0x00100000u || p > 0x01ffff00u || (p & 3) || mr32(p) != 0x01000098u) { g_ws_active = -1; return; }   /* not loaded yet */
-    int game = mr32(p + 0x28) & 1;
-    static u64 first_valid; if (!first_valid) first_valid = g_frame ? g_frame : 1;
-    if (last_cfg < 0) last_cfg = g_cfg.widescreen;
-    if (g_cfg.widescreen != WS_OFF) ws_last_wide = g_cfg.widescreen;
-    if (g_cfg.widescreen != last_cfg) {                       /* changed on our side (menu, ini): tell the game */
-        mw32(p + 0x28, (u32)(g_cfg.widescreen != 0)); game = g_cfg.widescreen != 0;
-        LOG("ws: widescreen %s (written to the game's setting)\n", game ? "on" : "off");
-    } else if (last_game >= 0 && game != last_game && g_frame - first_valid < 600) {
-        /* the boot loads SETTINGS.DAT from the card ~40 frames after the block appears; the
-           game's options cannot be reached that early (unskippable logos): keep wrc.ini's */
-        mw32(p + 0x28, (u32)(g_cfg.widescreen != 0)); game = g_cfg.widescreen != 0;
-        LOG("ws: the card's settings load changed widescreen; kept %s from tenchu.ini (frame %llu)\n", game ? "on" : "off", (unsigned long long)g_frame);
-    } else if (last_game >= 0 && game != last_game) {         /* changed in the game's own options */
-        g_cfg.widescreen = game ? ws_last_wide : WS_OFF;
-        LOG("ws: widescreen %s (from the game's options) at frame %llu\n", game ? "on" : "off", (unsigned long long)g_frame);
-    } else if (last_game < 0 && game != (g_cfg.widescreen != 0)) {   /* first sight: our setting wins */
-        mw32(p + 0x28, (u32)(g_cfg.widescreen != 0)); game = g_cfg.widescreen != 0;
-        LOG("ws: widescreen %s at start (from tenchu.ini) at frame %llu\n", game ? "on" : "off", (unsigned long long)g_frame);
-    }
-    last_cfg = g_cfg.widescreen; last_game = game;
-    g_ws_active = game;
+    static u32 last;                                  /* the value we wrote last */
+    g_ws_active = -1;                                 /* no game option: ws_active() follows g_cfg */
+    float want = ws_xaspect(); u32 w; memcpy(&w, &want, 4);
+    u32 cur = mr32(0x004fd8d4u);
+    if (cur == w) return;
+    if (cur != 0x3f800000u && cur != last) return;    /* not set yet (0), or a value the game chose itself */
+    mw32(0x004fd8d4u, w); last = w;
 }
 
 /* debug: tools/recomp_ee.py --bbtrace ADDR logs every basic block of a function */

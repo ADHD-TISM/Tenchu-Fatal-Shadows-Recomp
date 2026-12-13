@@ -137,6 +137,7 @@ u32 fpu_cfc1(int r); void fpu_ctc1(int r, u32 v);
 void ee_div(u32 a, u32 b, int pipe1);
 void ee_divu(u32 a, u32 b, int pipe1);
 void mmi_exec(u32 w);
+u32 ws_clip_width(void);   /* main.c: widescreen clip box width (recomp_ee.py CONST_PATCH) */
 #include "vu0_macro.h"   /* inline VU0 macro ops; vu0_macro_ref in vu0.c */
 void vu0_qmfc2(int rt, int vf); void vu0_qmtc2(int rt, int vf);
 void vu0_cfc2(int rt, int vi);  void vu0_ctc2(int rt, int vi);

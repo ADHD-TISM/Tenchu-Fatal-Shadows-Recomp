@@ -524,6 +524,7 @@ void ee_syscall(u32 pc) {
     case 0x4b: mw32(A0, 0); ret(0); return;    /* GetOsdConfigParam: English, 4:3 */
     case 0x4a: ret(0); return;
     case 0x64: case 0x68: ret(0); return;      /* FlushCache */
+    case 0x63: ret(0); return;                 /* Tenchu fn 138070 calls it once with a0=15 during heap setup and ignores the result */
     case 0x70: ret(gs_imr); return;
     case 0x71: { u32 old = gs_imr; gs_imr = A0; ret(old); return; }
     case 0x73: vsync_flag_addr = A0; vsync_field_addr = A1; ret(0); return;

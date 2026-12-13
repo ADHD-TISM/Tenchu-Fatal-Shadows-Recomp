@@ -98,7 +98,7 @@ static void value_text(int i, char *out, size_t n) {
     out[0] = 0;
     switch (i) {
     case IT_WIDE: snprintf(out, n, "%s%s", ((const char *[]){ "Off (4:3)", "16:9", "21:9", "32:9" })[g_cfg.widescreen],
-                           (g_cfg.widescreen != WS_OFF) != (ws_active() != WS_OFF) ? ", next race" : ""); break;
+                           ""); break;
     case IT_ASPECT: snprintf(out, n, "%s", g_cfg.stretch ? "Stretch to window" : "Keep shape"); break;
     case IT_FILTER: snprintf(out, n, "%s", ((const char *[]){ "Smooth", "Sharp pixels", "Bilinear", "Sharp bilinear", "FSR 1" })[g_cfg.filter]); break;
     case IT_FULL: snprintf(out, n, "%s", gsgl_is_fullscreen() ? "On" : "Off"); break;
