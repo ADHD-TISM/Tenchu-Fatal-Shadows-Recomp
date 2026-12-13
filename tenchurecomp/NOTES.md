@@ -75,6 +75,29 @@ One VU1 program runs interpreted (db6ea4c024c1c8e4). No sound check yet.
 Still logged once per run: syscall 0x63 (a0=0xf, pc 10fd14, returns 0),
 MMI 70000c28 (fn 28 sa 10) unimplemented.
 
+## The Loading stall after the opening movie (open, 2026-12-13)
+
+Route: `PAD_SCRIPT="1700:start,1706:-"` skips the opening movie at frame ~1700.
+The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
+(checked to frame 3600). What is known:
+
+- The main thread is not stuck: it sleeps at 137c68 and the VBON handler
+  (fn 135770) wakes it every frame (`SLEEP_LOG=<frame>` with `--log-sys 1`
+  logs every SleepThread/WakeupThread from that frame). So the Loading screen
+  logic itself waits for something.
+- The vblank handler also polls the game's file request (fn 1352e0; request
+  block at 5bd780, status word 0 = 11/12/13). At frame 1900 the block holds
+  status 13 and 0x4800, and the busy flag 9f20(gp) is 0.
+- File requests go through a queue (slots at 5bdbc0, 8 x 128 bytes; worker
+  thread 3, entry 1382b0; dispatcher fn 155430) to the K2SoundDriver RPC
+  (sid 0x12345, send buffer 5be000, end callback 1561e0).
+- K2's thread 4 (IRX 84818) is the music streamer: it refills from
+  `\BIN\2.BIN` (lsn 1246538, 1.28 GB) with sceCdRead 16 + 256 sectors, over
+  and over. No SPU key-ons at all so far (`spu2: 0 key-ons`): K2 plays no
+  voice yet. A loading screen that waits for sound is a likely lead.
+- The exit dump now lists INTC handlers with run counts, pending bits,
+  in_intr and in_idle.
+
 ## Next
 
 - See what follows the logos (movie, title screen); find the route to the menu.

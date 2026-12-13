@@ -131,6 +131,8 @@ static void run_handler(u32 fn, u32 gp, u32 a0, u32 a1, u32 a2) {
 void kernel_run_intc_handlers(int cause) { pending_intc |= 1u << cause; ee.next_event = 0; }
 void kernel_run_dmac_handlers(int ch)    { pending_dmac |= 1u << ch;    ee.next_event = 0; }
 
+static u64 intc_runs[16];
+static u64 sleep_log_from = ~0ull;   /* SLEEP_LOG=<frame>: with --log-sys, log Sleep/Wakeup from that frame */   /* handler runs per INTC cause, for the exit dump */
 static void dispatch_interrupts(void) {
     if (in_intr || !ee.intr_enabled) return;
     for (int guard = 0; guard < 64 && ((pending_intc & intc_mask) | (pending_dmac & (dmac_stat >> 16))); guard++) {
@@ -139,8 +141,10 @@ static void dispatch_interrupts(void) {
             if (!(pi & (1u << b))) continue;
             intc_stat &= ~(1u << b);
             for (int k = 0; k < MAXH; k++)
-                if (intc_h[k].used && intc_h[k].cause == b && intc_h[k].enabled)
+                if (intc_h[k].used && intc_h[k].cause == b && intc_h[k].enabled) {
+                    intc_runs[b]++;
                     run_handler(intc_h[k].handler, intc_h[k].gp, b, intc_h[k].arg, 0);
+                }
         }
         u32 pd = pending_dmac & (dmac_stat >> 16); pending_dmac &= ~pd;
         for (int c = 0; c < 15; c++) {
@@ -451,10 +455,12 @@ void ee_syscall(u32 pc) {
         if (A1) write_thread_status(i, A1);
         ret(th[i].status); return; }
     case 0x32:   /* SleepThread */
+        if (g_log_sys && g_frame >= sleep_log_from) LOG("kernel: f%llu SleepThread by %d (wakeups %d) ra %08x\n", (unsigned long long)g_frame, cur, th[cur].wakeups, GW(31));
         if (th[cur].wakeups > 0) { th[cur].wakeups--; ret(0); return; }
         block(WT_SLEEP, 0); ret(0); return;
     case 0x33: case 0x34: {
         int i = A0; if (i <= 0 || i >= MAXT || !th[i].used) { ret(-1); return; }
+        if (g_log_sys && g_frame >= sleep_log_from) LOG("kernel: f%llu WakeupThread(%d)%s by %d, its status %d wait %d\n", (unsigned long long)g_frame, i, irq ? " (i)" : "", cur, th[i].status, th[i].wait_type);
         if ((th[i].status & TS_WAIT) && th[i].wait_type == WT_SLEEP) wake(i); else th[i].wakeups++;
         ret(0); if (!irq) preempt_check(); return; }
     case 0x35: case 0x36: { int i = A0 ? (int)A0 : cur; int w = th[i].wakeups; th[i].wakeups = 0; ret(w); return; }
@@ -550,10 +556,14 @@ void kernel_dump(void) {
             th[i].wait_type, th[i].wait_id, th[i].entry, (u32)c->r[31].d[0], (u32)c->r[29].d[0]);
     }
     for (int s = 1; s < MAXS; s++) if (sem[s].used) LOG("  sema %d count %d max %d\n", s, sem[s].count, sem[s].max);
-    LOG("  intc mask %04x stat %04x, dmac stat %08x\n", intc_mask, intc_stat, dmac_stat);
+    LOG("  intc mask %04x stat %04x, dmac stat %08x, pending intc %04x dmac %04x, in_intr %d, in_idle %d\n", intc_mask, intc_stat, dmac_stat, pending_intc, pending_dmac, in_intr, in_idle);
+    for (int k = 0; k < MAXH; k++)
+        if (intc_h[k].used) LOG("  intc handler %d: cause %d fn %08x enabled %d (cause ran %llu times)\n", k + 1, intc_h[k].cause,
+                                intc_h[k].handler, intc_h[k].enabled, (unsigned long long)intc_runs[intc_h[k].cause & 15]);
 }
 
 void kernel_init(void) {
+    { const char *e = getenv("SLEEP_LOG"); if (e) sleep_log_from = strtoull(e, 0, 10); }
     main_fiber = ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH);
     th[1].used = 1; th[1].status = TS_RUN; th[1].fiber = main_fiber;
     QueryPerformanceFrequency(&perf_freq); QueryPerformanceCounter(&perf_last);
