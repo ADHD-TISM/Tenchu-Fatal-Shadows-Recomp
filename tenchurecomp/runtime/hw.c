@@ -304,7 +304,7 @@ static inline int pollable(u32 pa, u32 v) {
     /* a DMA channel's CHCR with STR clear: the channel is idle, nothing to wait for. Tenchu's frame
        code reads D1/D2_CHCR from several sceDmaSync/sceDmaSend calls in a row; counted as a spin, each
        frame jumped to the next vblank (11.6 s of 56 s skipped, the game ran at 20 fps) */
-    if (pa >= 0x10008000 && pa < 0x1000e000 && (pa & 0xfff) == 0 && !(v & 0x100)) return 0;
+    if (pa >= 0x10008000 && pa < 0x1000e000 && (pa & 0x3ff) == 0 && !(v & 0x100)) return 0;   /* every channel's CHCR (ch8/9 at d000/d400) */
     /* GS CSR has its own rule in io_read32 (it depends on the graphics thread) */
     return pa >= 0x10003000 && pa < 0x10010000;
 }

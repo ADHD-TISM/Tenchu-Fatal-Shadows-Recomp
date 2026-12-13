@@ -448,3 +448,6 @@ void vif_stats(void) {
             (unsigned long long)vif[u].n_direct, (unsigned long long)vif[u].n_mpg, (unsigned long long)vif[u].n_mscal,
             (unsigned long long)vif[u].n_irq);
 }
+
+/* exit report (main.c): VIF1 STAT as the EE sees it */
+u32 vif1_dbg_stat(void) { return vif_reg_read(1, 0); }

@@ -361,6 +361,10 @@ void check_frame_limit(void) {
         { extern u64 n_poll_skips, n_poll_skipped_cycles;
           LOG("hw: %llu poll loops skipped ahead, %.1f s of emulated time\n", (unsigned long long)n_poll_skips, n_poll_skipped_cycles / 294912000.0);
           { extern u64 n_csr_syncs, n_csr_early, n_rb_syncs, n_rb_qw; extern u32 g_csr_spin_ra;
+            { u32 *hw_dma_regs(int ch); extern u32 dmac_ctrl, dmac_stat, vif1_dbg_stat(void);
+              for (int ch = 0; ch < 3; ch++) { u32 *r = hw_dma_regs(ch);
+                  LOG("dma: ch%d chcr %08x madr %08x qwc %04x tadr %08x\n", ch, r[0], r[1], r[2], r[3]); }
+              LOG("dma: D_CTRL %08x D_STAT %08x, VIF1_STAT %08x\n", dmac_ctrl, dmac_stat, vif1_dbg_stat()); }
             LOG("hw: GS drains: %llu in CSR spins (last ra %08x), %llu FINISH answered early, %llu read-backs (%llu qw)\n",
                 (unsigned long long)n_csr_syncs, g_csr_spin_ra, (unsigned long long)n_csr_early, (unsigned long long)n_rb_syncs, (unsigned long long)n_rb_qw); } }
         exit(0);
