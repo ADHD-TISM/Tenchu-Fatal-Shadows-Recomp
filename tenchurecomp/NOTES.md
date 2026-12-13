@@ -112,6 +112,14 @@ Fixed:
   with bands where bits 8-14 wrap; the Z tests keep the fog inside one band). The effect at
   the start of mission 1 (close room) is small (mean change 3.5/255); not yet seen in an
   open view. All other route screens are byte-identical with and without it.
+- **Speed in real time** (silent runs: SPU_VOLUME=0, --no-window, --log-frames). The level holds
+  60 fps (EE ~2.5 ms a frame). The story pages / menus (frames ~3500-6000) were EE-bound at ~22 ms a
+  frame: the movie player runs three priority-1 threads that yield to each other with
+  RotateThreadReadyQueue (idle thread 1649a0 `for (;;) yield`, decoder 167c00, main fn 164160),
+  130 M yields. kernel.c 0x2b now jumps to the next event after 8 yields in a row that each did
+  under 400 cycles of work since the same thread's last yield (a decoder doing IPU work breaks
+  the row). Whole route: 4 slow frames, 1 audio underrun (was 3375 / 197); screens unchanged.
+  The exit dump lists the busiest syscalls and yields per thread.
 - **Sound** in the level is real audio (SPU_WAV, diff/RMS 0.2; 112 key-ons on the route);
   not heard by ear yet. Clips: shots/level_audio.mp3, shots/movie_audio.mp3.
 - Controls: the D-pad turns Rin in the level (scripted); Up did not move her (wall?).

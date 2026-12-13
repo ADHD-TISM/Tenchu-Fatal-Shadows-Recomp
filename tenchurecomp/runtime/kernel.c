@@ -382,9 +382,12 @@ void kernel_dump(void);
 /* the syscall table as the game sees it through SetSyscall / FindAddress (no real kernel memory) */
 #define SYS_TAB 0x80012000u
 static u32 sys_tab[256];
+static int rot_spins; static u64 n_rot_skips, rot_by[64], rot_mark[64]; static u32 rot_ra[64];   /* RotateThreadReadyQueue spin skips (0x2b) */
+static u64 sc_count[256]; static u32 sc_pc[256];   /* per syscall: calls and the last caller pc, for the exit dump */
 void ee_syscall(u32 pc) {
     s32 n = (s32)GW(3);
     int irq = n < 0; if (irq) n = -n;
+    sc_count[n & 0xff]++; sc_pc[n & 0xff] = pc;
     if (g_log_sys > 1) LOG("syscall %02x%s a0=%08x a1=%08x a2=%08x a3=%08x (pc %08x)\n", n, irq ? "i" : "", A0, A1, A2, A3, pc);
     /* libkernel's alarm patch (SetSyscall 0xfc-0xff) replaces the alarm calls with
        its own kernel code; here they are the HLE alarms again */
@@ -445,9 +448,26 @@ void ee_syscall(u32 pc) {
         if (!irq) { int n2 = pick(); if (n2 > 0 && n2 != cur && th[n2].prio <= th[cur].prio && (th[n2].prio < th[cur].prio || i == cur)) switch_to(n2); }
         return; }
     case 0x2b: case 0x2c: {   /* RotateThreadReadyQueue(prio) */
+        if (cur >= 0 && cur < 64) { rot_by[cur]++; rot_ra[cur] = GW(31); }
         if (th[cur].prio == (int)A0) th[cur].order = order_ctr++;
         for (int i = 1; i < MAXT; i++) if (i != cur && th[i].used && th[i].status == TS_READY && th[i].prio == (int)A0 && irq) { th[i].order = order_ctr++; break; }
-        ret(0); if (!irq) { int n2 = pick(); if (n2 > 0 && n2 != cur) switch_to(n2); }
+        ret(0);
+        if (!irq) {
+            /* Yield loops: Tenchu's movie player runs three threads at priority 1 that all yield with
+               RotateThreadReadyQueue(1): an idle thread (entry 1649a0, `for (;;) yield`), the decoder
+               (167c00) and the main thread (fn 164160, waiting for the next picture). 130 M yields in
+               600 frames of the story pages cost 22 ms of host time a frame. When every yield in a long
+               row did next to no work since the same thread's last yield, they all wait for an event
+               (vblank, IOP stream): time goes there at once. A decoder doing work between its yields
+               (IPU) breaks the row. */
+            u64 work = cur > 0 && cur < 64 ? ee.cycles - rot_mark[cur] : ~0ull;
+            if (work < 400) rot_spins++; else rot_spins = 0;
+            if (rot_spins >= 8 && ee.next_event > ee.cycles) { n_rot_skips++; ee.cycles = ee.next_event; rot_spins = 0; }
+            int me = cur;
+            int n2 = pick();
+            if (n2 > 0 && n2 != cur) switch_to(n2);
+            if (me > 0 && me < 64) rot_mark[me] = ee.cycles;   /* resumed: its work counts from here */
+        }
         return; }
     case 0x2d: case 0x2e: if (A0 < MAXT && (th[A0].status & TS_WAIT)) wake(A0); ret(0); if (!irq) preempt_check(); return;
     case 0x2f: ret(cur); return;
@@ -549,6 +569,17 @@ void ee_syscall(u32 pc) {
 }
 
 void kernel_dump(void) {
+    {   /* the busiest syscalls */
+        LOG("kernel: %llu yield loops skipped to the next event\n", (unsigned long long)n_rot_skips);
+        for (int i = 0; i < 64; i++) if (rot_by[i]) LOG("kernel: thread %d (prio %d) yielded %llu times, last ra %08x\n", i, th[i].prio, (unsigned long long)rot_by[i], rot_ra[i]);
+        LOG("kernel: busiest syscalls:");
+        for (int k = 0; k < 6; k++) {
+            int best = -1; for (int i = 0; i < 256; i++) if (sc_count[i] && (best < 0 || sc_count[i] > sc_count[best])) best = i;
+            if (best < 0) break;
+            LOG(" %02x x%llu (pc %08x)", best, (unsigned long long)sc_count[best], sc_pc[best]); sc_count[best] = 0;
+        }
+        LOG("\n");
+    }
     LOG("kernel: current thread %d, ra %08x, intr %s\n", cur, GW(31), ee.intr_enabled ? "on" : "off");
     for (int i = 1; i < MAXT; i++) {
         if (!th[i].used) continue;
