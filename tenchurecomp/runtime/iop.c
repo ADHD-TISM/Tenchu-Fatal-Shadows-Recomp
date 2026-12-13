@@ -17,8 +17,9 @@ static const iop_module *const modules[] = { &iop_mod_k2snd };
 #define NMOD (sizeof modules / sizeof modules[0])
 static int loaded[NMOD];
 
-#define HEAP_BASE 0x000a0000u   /* above EVO_OPT4.IRX (0x80000 + 0x12b40 with its bss) */
-#define HEAP_END  0x001f0000u   /* above: sif.c heap for the EE (sid 0x80000003, unused by WRC) */
+#define HEAP_BASE 0x00152000u   /* above K2SOUNDDRIVER.IRX: 0x80000 + memsz 0xd10f0. Its bss holds a 512 KB stream
+                                   buffer (0x90d00-0x110d00); the old base 0xa0000 put thread stacks inside it */
+#define HEAP_END  0x001f0000u   /* above: sif.c heap for the EE (sid 0x80000003: module buffers before loading) */
 /* second range below the driver: sif.c server buffers end at 0x40000. WRC loads
  * whole voice clips (carlo_intro.vag, 823 KB) into IOP memory and ran out at 0x1c0000. */
 #define HEAP2_BASE 0x00040000u
@@ -595,6 +596,7 @@ void iop_import(const char *lib, int idx) {
         case 7: {   /* sceSifSetDma: IOP -> EE */
             for (u32 k = 0; k < A1; k++) {
                 u32 e = A0 + 16 * k, src = ir32(e), dst = ir32(e + 4), size = ir32(e + 8);
+                if (g_log_iop) LOG("iop: SifSetDma %08x -> ee %08x, %u bytes, first words %08x %08x\n", src, dst, size, ir32(src), ir32(src + 4));
                 for (u32 o = 0; o < size; o++) mw8(dst + o, ir8(src + o));
             }
             IR[2] = 1; return; }
