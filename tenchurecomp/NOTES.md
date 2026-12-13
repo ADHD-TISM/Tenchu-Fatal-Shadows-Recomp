@@ -96,8 +96,28 @@ Fixed:
   then `python -I tools/recomp_vu.py gen_vu/vu1_rec.h gen_vu/vu1_*.bin`). VU_CHECK clean.
   Level ~90 fps turbo; GS stage is the busy one (~10 MB GIF data a frame).
 
+- **Depth fog** (gs_gl.c depth_to_colour, 2026-12-13). The fog pass is the Z32 buffer (0xe00)
+  read as PSMZ16 and drawn into a PSMCT16 view of the frame, FBMSK 0x3fff (top byte of each
+  16-bit pixel written), in 8-pixel strips with the texture shifted by -8: CT16 pixels 8 apart
+  are the two halves of one word, so the frame's high half gets the low half of the same
+  pixel's depth: frame alpha = Z bits 8-14 (TEXA 0/0 makes bit 15 0). Z and colour layouts
+  differ only by block XOR 24 at 16 and 32 bits, so this holds per pixel. Done through the
+  device layer: depth read back, bits built, masked resolve into the CT32 target.
+  Then `abe 2201` (ZTST GREATER, alpha 0x48 beyond one depth) and `abe 1010`
+  ((Cd - Cs) * Ad + Cs, fog colour 04080b, ZTST GREATER) fog a band of distance. GL reads Ad
+  from a copy of the target (u_dstc on unit 7, dev_batch.dst); **Vulkan still uses Ad = 0x80**
+  (needs the same in the Vulkan shader: tools/vk_shaders_from_gl.py + shaders.py).
+  `GS_Z2A=0` off, `Z2A_DUMP=<frame>` writes the alpha as z2a_<frame>.pgm (it shows depth
+  with bands where bits 8-14 wrap; the Z tests keep the fog inside one band). The effect at
+  the start of mission 1 (close room) is small (mean change 3.5/255); not yet seen in an
+  open view. All other route screens are byte-identical with and without it.
+- **Sound** in the level is real audio (SPU_WAV, diff/RMS 0.2; 112 key-ons on the route);
+  not heard by ear yet. Clips: shots/level_audio.mp3, shots/movie_audio.mp3.
+- Controls: the D-pad turns Rin in the level (scripted); Up did not move her (wall?).
+
 Open:
-- **Depth fog is missing.** Per frame: `fb 0/8/2 msk 3fff tex e00/8/32` (the Z buffer read
+- **Depth fog: Vulkan** (see above).
+- (history) **Depth fog was missing.** Per frame: `fb 0/8/2 msk 3fff tex e00/8/32` (the Z buffer read
   as PSMZ16, drawn into the CT32 frame through a CT16 view with FBMSK 0x3fff: depth bits
   land in the alpha/green top bits), then `abe 2201`, then `abe 1010`
   ((Cd - Cs) * Ad + Cs: fog colour by destination alpha). The renderer neither
