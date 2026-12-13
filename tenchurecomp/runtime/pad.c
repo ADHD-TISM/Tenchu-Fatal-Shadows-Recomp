@@ -25,7 +25,7 @@
  * plugged in) = "frame:buttons[,frame:buttons...]" press buttons from a frame
  * on (until the next entry), for headless runs. Buttons are names joined by
  * '+': start select up down left right x square circle triangle l1 r1 l2 r2
- * l3 r3, or '-' for none. Example: PAD_SCRIPT=3700:start,3706:-,3900:x,3906:-
+ * l3 r3, lup ldown lleft lright rup rdown rleft rright (sticks at full tilt), or '-' for none. Example: PAD_SCRIPT=3700:start,3706:-,3900:x,3906:-
  */
 #include "rt.h"
 #include "config.h"
@@ -195,7 +195,7 @@ static const struct { const char *name; u16 bit; } bnames[] = {
     { "square", B_SQUARE },
 };
 
-typedef struct { u64 frame; u16 buttons; } script_ev;
+typedef struct { u64 frame; u16 buttons; u8 sticks; } script_ev;   /* sticks: bits lup ldown lleft lright rup rdown rleft rright */
 static script_ev scripts[2][4096];
 static int nscripts[2] = { -1, -1 };
 
@@ -207,15 +207,17 @@ static void script_load(int port) {
         char *e; u64 f = strtoull(s, &e, 10);
         if (*e != ':') break;
         s = e + 1;
-        u16 b = 0;
+        u16 b = 0; u8 st = 0;
+        static const char *const snames[8] = { "lup", "ldown", "lleft", "lright", "rup", "rdown", "rleft", "rright" };
         while (*s && *s != ',') {
             const char *t = s; while (*s && *s != '+' && *s != ',') s++;
             size_t n = (size_t)(s - t);
             for (unsigned k = 0; k < sizeof bnames / sizeof bnames[0]; k++)
                 if (strlen(bnames[k].name) == n && !_strnicmp(t, bnames[k].name, n)) b |= bnames[k].bit;
+            for (int k = 0; k < 8; k++) if (strlen(snames[k]) == n && !_strnicmp(t, snames[k], n)) st |= 1u << k;   /* full tilt */
             if (*s == '+') s++;
         }
-        script[nscript].frame = f; script[nscript].buttons = b; nscript++;
+        script[nscript].frame = f; script[nscript].buttons = b; script[nscript].sticks = st; nscript++;
         if (*s == ',') s++;
     }
     nscripts[port] = nscript;
@@ -516,7 +518,12 @@ static void autopilot(pad_in *p) {
 static int read_host(int port, pad_in *p) {
     p->buttons = 0; p->lx = p->ly = p->rx = p->ry = 0x80; memset(p->press, 0, sizeof p->press);
     if (nscripts[port] < 0) script_load(port);
-    for (int i = 0; i < nscripts[port]; i++) if (scripts[port][i].frame <= g_frame) p->buttons = scripts[port][i].buttons;
+    for (int i = 0; i < nscripts[port]; i++) if (scripts[port][i].frame <= g_frame) {
+        u8 st = scripts[port][i].sticks;
+        p->buttons = scripts[port][i].buttons;
+        p->ly = stick(st & 1, st & 2); p->lx = stick(st & 4, st & 8);
+        p->ry = stick(st & 16, st & 32); p->rx = stick(st & 64, st & 128);
+    }
     xi_state x;
     if (port == 1) {
         int connected = nscripts[1] > 0;

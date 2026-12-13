@@ -54,6 +54,7 @@ HANDLE g_gst_vu_thread;   /* for the VU stage's cycle count (gs_gl.c) */
 
 /* worker side, in vif.c / gs.c / gs_gl.c / vu.c */
 u32 vif1_worker_feed(const u8 *p, u32 nqw);
+u32 vif1_worker_feed_upto(const u8 *p, u32 nqw, u32 words);
 void vif1_worker_reset(void);
 void vif1_worker_reg(u32 off, u32 val);
 void gif_transfer(const u8 *p, u32 nqw, int path);
@@ -175,6 +176,9 @@ static void put(u32 type, u32 a, u32 b, const void *data, u32 len) {
 }
 
 void gst_vif1(const u8 *p, u32 nqw) { if (nqw) put(C_VIF1, nqw, 0, p, nqw * 16); }
+/* the same, but the worker stops after word `words` (1-4) of the last qword; the rest of that qword waits in
+   its VIF1 for the next block (a PATH3 packet released by MSKPATH3 goes in between: hw.c, vif.c) */
+void gst_vif1_upto(const u8 *p, u32 nqw, u32 words) { if (nqw) put(C_VIF1, nqw, words, p, nqw * 16); }
 /* Early FINISH. Mat Hoffman 2 ends each frame by sending a GIF path 3 packet
  * that writes FINISH (A+D, register 0x61), then spins on CSR.FINISH. Waiting
  * for the graphics thread there means a full drain each frame: the EE and
@@ -323,7 +327,7 @@ static DWORD WINAPI vu_stage(void *arg) {
         int k = split ? 6 : 5;                    /* 6: the VU stage's "other" (not reported), so the stages never share a counter */
         switch (c.type) {
         case C_WRAP: break;
-        case C_VIF1: vif1_worker_feed(data, c.len / 16); k = 0; break;
+        case C_VIF1: if (c.b) vif1_worker_feed_upto(data, c.len / 16, c.b); else vif1_worker_feed(data, c.len / 16); k = 0; break;
         case C_GIF: if (split) gst2_gif(data, c.len / 16, (int)c.b); else { gif_transfer(data, c.len / 16, (int)c.b); k = 1; } break;
         case C_VU1: vu1_start(c.a); k = 2; break;
         case C_VIF1_RESET: vif1_worker_reset(); break;

@@ -25,6 +25,7 @@ typedef struct {
     u32 mpg_addr;
     u32 irq, err, stat_int;      /* i-bit pending for the current command, ERR, STAT.INT */
     int stalled;                 /* stopped after an i-bit command until FBRST.STC */
+    int stop_word;               /* worker: stop after this word of the block, -1 none (set in vif_init_unit) */
     u32 pend[4], pendk[4], npend;
     int scan;                    /* unit 2: scan-only VIF1 on the EE thread (gsthread.c): state, i bits, no writes */
     int no_irq;                  /* the worker's VIF1: i bits are the scan unit's business */
@@ -46,6 +47,7 @@ static void vif_init_unit(int u) {
     vif_t *v = &vif[u];
     if (v->inited) return;
     v->inited = 1;
+    v->stop_word = -1;
     v->scan = u == 2;
     if (u == 2) u = 1;
     v->unit = u;
@@ -212,7 +214,7 @@ static void start_cmd(vif_t *v, u32 w) {
     if ((cmd & 0x60) != 0x60 && !(cmd <= 0x07 || (cmd >= 0x10 && cmd <= 0x17) || cmd == 0x20 || cmd == 0x30 || cmd == 0x31 || cmd == 0x4a || cmd == 0x50 || cmd == 0x51)) {
         static int shown[3]; if (shown[un]++ < 3) {
             extern u64 g_frame;
-            LOG("vif%u: unknown %08x at frame %llu, before it (oldest first):", v->unit, w, (unsigned long long)g_frame);
+            LOG("vif%u%s: unknown %08x at frame %llu, before it (oldest first):", v->unit, v->scan ? " (EE scan)" : " (worker)", w, (unsigned long long)g_frame);
             for (int k = 0; k < 8; k++) LOG(" %08x", hist[un][(hpos[un] + k) & 7]);
             LOG(" cl %u wl %u\n", v->cl, v->wl);
         }
@@ -352,10 +354,29 @@ static int drain_pending(vif_t *v) {
     return !v->stalled;
 }
 
+/* the EE scan's current block (graphics thread on): what of it is queued for the worker already, so a
+   PATH3 packet released mid-block (hw.c, MSKPATH3) goes after the VIF1 data before it */
+static const u8 *scan_base; static u32 scan_queued, scan_nqw; static const u8 *scan_wptr;   /* scan_wptr: the word being processed */
+void vif1_scan_flush(void) {
+    if (!g_gs_mt || !scan_base || !scan_wptr || scan_wptr < scan_base || scan_wptr >= scan_base + 16 * scan_nqw) return;
+    u32 scan_word = (u32)(scan_wptr - scan_base) / 4;
+    /* up to and including the MSKPATH3 word: the worker stops right after it and keeps the rest of
+       that qword (a DIRECT after it would otherwise draw before the texture came: Tenchu's HUD) */
+    u32 upto = scan_word / 4 + 1;
+    if (upto > scan_queued) {
+        void gst_vif1_upto(const u8 *p, u32 nqw, u32 words);
+        gst_vif1_upto(scan_base + 16 * scan_queued, upto - scan_queued, (scan_word & 3) + 1);
+        { static int dbg = -1; if (dbg < 0) dbg = getenv("P3_DEBUG") != 0; if (dbg) LOG("p3dbg: flush %p qw %u-%u stop word %u\n", (void *)scan_base, scan_queued, upto, (scan_word & 3) + 1); }
+        scan_queued = upto;
+    }
+}
 static u32 vif_feed(vif_t *v, const u8 *p, u32 nqw) {
+    if (v->scan) scan_base = 0;   /* words left from the last block: already queued */
     if (v->stalled || !drain_pending(v)) return 0;
+    if (v->scan) { scan_base = p; scan_queued = 0; scan_nqw = nqw; scan_wptr = 0; }
     u32 n = nqw * 4;
     for (u32 i = 0; i < n; ) {
+        if (v->scan) scan_wptr = p + 4 * i;
         if (v->remain && v->cmd >= 0x60 && !v->nebuf && v->wl <= v->cl) {   /* UNPACK data: in bulk */
             i += unpack_bulk(v, p + 4 * i, n - i);
             if (!v->remain) cmd_done(v);
@@ -365,6 +386,7 @@ static u32 vif_feed(vif_t *v, const u8 *p, u32 nqw) {
         u32 w; memcpy(&w, p + 4 * i, 4);
         vif_word(v, w, i & 3);
         if (v->stalled) { keep_rest(v, p + 16 * (i / 4), i & 3); return i / 4 + 1; }
+        if (v->stop_word >= 0 && (int)i == v->stop_word) { keep_rest(v, p + 16 * (i / 4), i & 3); return i / 4 + 1; }   /* worker: a PATH3 packet goes here */
         i++;
     }
     return nqw;
@@ -373,14 +395,28 @@ static u32 vif_feed(vif_t *v, const u8 *p, u32 nqw) {
 u32 vif1_transfer(const u8 *qw, u32 nqw) {
     if (g_gs_mt) {               /* scan on the EE (i bits, registers), the real work on the graphics thread */
         vif_init_unit(2);
+        static int depth; extern const char *g_vif_entry;
+        if (depth > 0) { static int nl; if (nl++ < 8) LOG("p3dbg: NESTED vif1_transfer (depth %d) via %s\n", depth, g_vif_entry ? g_vif_entry : "?"); }
+        depth++;
         u32 taken = vif_feed(&vif[2], qw, nqw);
-        gst_vif1(qw, taken);
+        depth--;
+        { static int dbg = -1; if (dbg < 0) dbg = getenv("P3_DEBUG") != 0; if (dbg) LOG("p3dbg: block %p nqw %u taken %u queued-before %u%s\n", (void *)qw, nqw, taken, scan_queued, vif[2].stalled ? " STALLED" : ""); }
+        if (taken > scan_queued) gst_vif1(qw + 16 * scan_queued, taken - scan_queued);   /* the rest (vif1_scan_flush sent the start) */
+        scan_base = 0; scan_queued = 0; scan_wptr = 0;
         return taken;
     }
     vif_init_unit(1); return vif_feed(&vif[1], qw, nqw);
 }
 /* graphics thread */
 u32 vif1_worker_feed(const u8 *p, u32 nqw) { vif_init_unit(1); vif[1].no_irq = 1; return vif_feed(&vif[1], p, nqw); }
+/* graphics thread: all but the last qword, then `words` words of it; the rest stays pending (keep_rest) */
+u32 vif1_worker_feed_upto(const u8 *p, u32 nqw, u32 words) {
+    vif_init_unit(1); vif_t *v = &vif[1]; v->no_irq = 1;
+    v->stop_word = (int)((nqw - 1) * 4 + words - 1);
+    u32 r = vif_feed(v, p, nqw);
+    v->stop_word = -1;
+    return r;
+}
 void vif1_worker_reset(void) { vif_t *v = &vif[1]; vif_init_unit(1); v->remain = 0; v->align = 0; v->stat_int = 0; v->irq = 0; v->stalled = 0; v->npend = 0; }
 void vif1_worker_reg(u32 off, u32 val) { vif_init_unit(1); if (off == 0x020) vif[1].err = val & 7; else if (off == 0x030) vif[1].mark = val & 0xffff; }
 u32 vif0_transfer(const u8 *qw, u32 nqw) { vif_init_unit(0); return vif_feed(&vif[0], qw, nqw); }

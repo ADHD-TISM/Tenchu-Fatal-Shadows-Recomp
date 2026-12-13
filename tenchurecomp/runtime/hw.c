@@ -68,6 +68,7 @@ static u8 *dma_ptr(u32 a, int spr) {
  * - if ch2 has not started yet, VIF1 waits at the MSKPATH3 0 (p3_wait) until it does. A vblank
  *   or the game polling D1_CHCR lets VIF1 go on without it (no deadlock if no texture comes).
  * PATH3 starts unmasked: a game that never masks sends whole chains as before. */
+const char *g_vif_entry;   /* debug: what started the current VIF1 work */
 static int p3_unmasked = 1, p3_budget, p3_wait, p3_inpkt, p3_eop, p3_force, p3_kicked;
 static u32 p3_left;
 u64 n_p3_pulses, n_p3_waits, n_p3_timeouts;
@@ -113,7 +114,14 @@ int path3_vif_mask(int masked) {
     { extern int g_log_vif; if (g_log_vif) LOG("p3: MSKPATH3 %d, ch2 %s\n", masked, ch2_pending() ? "waiting" : "idle"); }
     if (masked) { p3_unmasked = 0; return 0; }
     p3_unmasked = 1;
-    if (ch2_pending()) { path3_one_packet(); return 0; }
+
+    if (ch2_pending()) {
+        /* graphics thread on: the EE's VIF1 scan queues its data when it returns, so the packet would go
+           ahead of the VIF1 data before this pulse (the previous object's draw): the ground came out
+           speckled with threads on, right with GS_THREAD=0. Queue that data first. */
+        void vif1_scan_flush(void); vif1_scan_flush();
+        path3_one_packet(); return 0;
+    }
     /* nothing waiting. Wait only for a PATH3 chain this VIF1 list has not had yet: Tenchu kicks ch2
        right after ch1 (fn 134b10), and the first pulse comes before that here. Pulses after the
        chain is used up pass, as on the console (waiting there held the world back by frames) */
@@ -122,6 +130,7 @@ int path3_vif_mask(int masked) {
     return 1;
 }
 void vif1_path3_release(void);   /* vif.c: let a VIF1 that waits for PATH3 go on */
+
 /* PATH3 held by the mask while VIF1 is idle: nothing will unmask it (Tenchu sends PATH3 alone in its
    menus with the mask left on from the last list), so it all goes. Called when VIF1 finishes and when
    the game spins on D2_CHCR. */
@@ -227,6 +236,7 @@ static void dma_continue(int ch) {
 }
 
 static void dma_run(int ch) {
+    if (ch == 1) g_vif_entry = "dma_run";
     u32 *r = dma_regs[ch];
     if (ch == 8) {   /* fromSPR: normal mode only */
         u32 sadr = r[8] & 0x3ff0, madr = r[1];
@@ -276,6 +286,7 @@ static void dma_run(int ch) {
 
 /* a stalled device let go: carry on if the channel is still running */
 void dma_resume(int ch) {
+    if (ch == 1) g_vif_entry = "dma_resume";
     if ((dma_regs[ch][0] & 0x100) && (dmac_ctrl & 1)) dma_continue(ch);
 }
 
