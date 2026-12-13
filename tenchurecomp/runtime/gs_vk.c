@@ -988,6 +988,8 @@ static void vkd_draw_batch_(const dev_batch *b, const gs_vertex *v, u32 n) {
         if (IM(b->tex[k])->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) barrier_to(b->tex[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     if (IM(dummy_img)->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) barrier_to(dummy_img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (b->dst && IM(b->dst) && b->dst != b->color && IM(b->dst)->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        barrier_to(b->dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);   /* the copy blends with destination alpha read */
     if (b->depth && !IM(b->depth)) return;
     begin_pass(b->color, b->depth);
     VkCommandBuffer c = cmd();
@@ -1020,7 +1022,8 @@ static void vkd_draw_batch_(const dev_batch *b, const gs_vertex *v, u32 n) {
         u32 di = s->ndd++;
         vpush *d = (vpush *)(s->dmap + (size_t)di * sizeof(vpush));
         pack(&b->u, pass, d);
-        d->t0[0] = ti[0]; d->t0[1] = ti[1]; d->t0[2] = ti[2]; d->t0[3] = ti[3]; d->t1[0] = ti[4]; d->t1[1] = ti[5]; d->t1[2] = ti[6]; d->t1[3] = 0;
+        d->t0[0] = ti[0]; d->t0[1] = ti[1]; d->t0[2] = ti[2]; d->t0[3] = ti[3]; d->t1[0] = ti[4]; d->t1[1] = ti[5]; d->t1[2] = ti[6];
+        d->t1[3] = b->dst && IM(b->dst) && b->dst != b->color ? (int)b->dst : 0;   /* destination copy: array index + 1, 0 none */
         if (pp != bound_pipe) { static u32 lastkey; if (g_frame > 6150) { extern u64 g_keyflip[16]; u32 x = (k | m << 6) ^ lastkey; for (int q = 0; q < 16; q++) if (x >> q & 1) g_keyflip[q]++; } lastkey = k | m << 6; brk_pipe += run_n != 0; flush_run(); vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pp); bound_pipe = pp; }
         n_draws++;
         if (!g_vk_indirect) { vkCmdDraw(c, n, 1, first, di); continue; }

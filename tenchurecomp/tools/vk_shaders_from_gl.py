@@ -67,7 +67,9 @@ TEX = '''layout(set=0, binding=0) uniform sampler2D u_texs[];
 #define u_mip3 u_texs[pc.t0.w]
 #define u_mip4 u_texs[pc.t1.x]
 #define u_mip5 u_texs[pc.t1.y]
-#define u_mip6 u_texs[pc.t1.z]'''
+#define u_mip6 u_texs[pc.t1.z]
+#define u_dstc u_texs[max(pc.t1.w - 1, 0)]
+#define u_dstread (pc.t1.w > 0 ? 1 : 0)'''
 
 def vertex():
     out = ['#define pc dd[gl_InstanceIndex]']
@@ -82,6 +84,7 @@ def fragment():
     out = []
     for l in cstr('fs_src').split('\n')[1:]:
         if l.startswith('noperspective in'): l = VARY % (('in',) * 5) + '\n#define pc dd[v_draw]'
+        elif l.startswith('uniform sampler2D u_dstc'): continue   # in TEX (t1.w)
         elif l.startswith('uniform sampler2D'): l = TEX
         elif l.startswith('uniform '): continue
         out.append(l)

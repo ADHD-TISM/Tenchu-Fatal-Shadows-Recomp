@@ -48,6 +48,8 @@ layout(set=0, binding=0) uniform sampler2D u_texs[];
 #define u_mip4 u_texs[pc.t1.x]
 #define u_mip5 u_texs[pc.t1.y]
 #define u_mip6 u_texs[pc.t1.z]
+#define u_dstc u_texs[max(pc.t1.w - 1, 0)]
+#define u_dstread (pc.t1.w > 0 ? 1 : 0)
 ivec2 g_sub = ivec2(0);
 int wrapc(int c, int m, int mn, int mx, int sz) {
   if (m == 0) return c & (sz - 1);
@@ -115,7 +117,8 @@ void main() {
   if (u_afail_pass == 1 && pass) discard;
   float aout = (u_fba == 1 && col.a < 128.0) ? col.a + 128.0 : col.a;
   if (u_abe == 1 && !(u_pabe == 1 && col.a < 128.0)) {
-    float f = u_csel == 0 ? col.a / 128.0 : (u_csel == 2 ? u_fix / 128.0 : 1.0);
+    float ad = u_dstread == 1 ? floor(texelFetch(u_dstc, ivec2(gl_FragCoord.xy), 0).a * 255.0 + 0.5) : 128.0;
+    float f = u_csel == 0 ? col.a / 128.0 : (u_csel == 2 ? u_fix / 128.0 : ad / 128.0);
     float ks = float(u_abd.x) * f + float(u_abd.y);
     float kd = float(u_abd.z) * f + float(u_abd.w);
     if (u_sgn.x == 1) ks = -ks;

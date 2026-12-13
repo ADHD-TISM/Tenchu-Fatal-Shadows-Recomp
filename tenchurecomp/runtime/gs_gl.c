@@ -1698,9 +1698,10 @@ static void gsgl_flush_(void) {
         u->fix = (float)st.alpha_fix;
         if (st.alpha_c == 1 && t->psm == PSMCT32) {
             /* ALPHA C = Ad: the factor is the destination's alpha (Tenchu's depth fog, (Cd - Cs) * Ad + Cs).
-               GL reads it from a copy of the target's scissor rectangle, taken before the batch (a batch
-               that changes alpha under itself sees the old value). Vulkan: still 0x80. */
-            if (!g_vkdev) {
+               The shader reads it from a copy of the target's scissor rectangle, taken before the batch (a
+               batch that changes alpha under itself sees the old value). GL: u_dstc on unit 7; Vulkan: the
+               copy's array index in the draw record (t1.w). */
+            {
                 static dtex adst; static int adst_w, adst_h;
                 int w = (int)(t->w * S), h = TH * S;
                 if (!adst || w > adst_w || h > adst_h) {
@@ -1710,7 +1711,7 @@ static void gsgl_flush_(void) {
                 }
                 dev_copy_rect(t->tex, srect[0], srect[1], adst, srect[0], srect[1], srect[2], srect[3]);
                 B.dst = adst; n_ad_copies++;
-            } else { static int once; if (!once++) LOG("gs: blend with destination alpha (approximated as 0x80 on Vulkan)\n"); }
+            }
         }
     }
     if (st.date) { static int once; if (!once++) LOG("gs: destination alpha test not supported\n"); }
