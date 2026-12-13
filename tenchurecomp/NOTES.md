@@ -75,7 +75,38 @@ One VU1 program runs interpreted (db6ea4c024c1c8e4). No sound check yet.
 Still logged once per run: syscall 0x63 (a0=0xf, pc 10fd14, returns 0),
 MMI 70000c28 (fn 28 sa 10) unimplemented.
 
-## The Loading stall after the opening movie (open, 2026-12-13)
+## State 2026-12-13: mission 1 loads
+
+Headless, the scripted route below reaches mission 1 "Daughter of the Hagakure"
+(Hagakure Village) with Rin standing in the level (frame ~8300). On the way: title,
+main menu, Initial Settings, a new save file on the memory card ("Save complete"),
+story intro, Item Select. Use `DMRECOMP_GFX_TEST=nopad` and `GS_SHOT_FROM=<frame>`.
+
+    PAD_SCRIPT="1700:start,1706:-,2600:start,2606:-,3000:x,3006:-,3200:start,3206:-,3400:x,3406:-,3600:x,3606:-,3800:x,3806:-,4000:x,4006:-,4200:x,4206:-,4400:x,4406:-,4600:x,4606:-,4800:x,4806:-,5000:x,5006:-,5200:x,5206:-,5400:x,5406:-,5600:x,5606:-,5800:x,5806:-,6000:start,6006:-,8000:start,8006:-"
+
+Two runs of the same route went different ways once (one into the tutorial pages,
+one into the story), so runs are not fully repeatable yet; check by screenshot.
+
+Open in the level:
+- Washed-out grey frames come and go; colours purple and noisy (textures/CLUT or blending).
+- 7 VU1 programs run interpreted (db6ea4c0..., b09a1d01..., 6692a250..., 324469c8...,
+  374d5f70..., 43d9e07a..., 4b521ee2...): record and recompile them (VU_RECORD, recomp_vu.py).
+
+Fixes that got past the Loading screen and the 20 fps:
+- **IOP heap above K2's bss** (iop.c HEAP_BASE 0x152000). K2SoundDriver's memsz is
+  0xd10f0 with a 512 KB music stream buffer at 0x90d00. The heap at 0xa0000 put
+  the stream thread's stack inside it, the refill overwrote the reader's saved size,
+  the stream never reported "playing" (DMA {2, 0} to EE 5bd740), and the game waited.
+- **SPU2 ENDX starts all set** (spu2.c): K2 reports ENDX to the game as voice-done flags.
+- **Poll skip** (hw.c pollable): a DMA channel's CHCR read with STR clear no longer
+  counts as a busy-wait. Several sceDmaSync/Send calls in a row read D1/D2_CHCR and the
+  rule jumped every frame to the next vblank: 20 fps, and since the vblank handler
+  flips the shown buffer by field, every 3rd frame was a cleared (black) buffer.
+- IOP thevent 13/14 ReferEventFlagStatus (K2 IRX 83ca8).
+- Debug aids: `POLL_STATS=1` (skipped time per register/ra), `SLEEP_LOG=<frame>`
+  with `--log-sys 1`, `--log-iop` now logs every IOP->EE SifSetDma.
+
+## The Loading stall after the opening movie (fixed 2026-12-13, kept for the trail)
 
 Route: `PAD_SCRIPT="1700:start,1706:-"` skips the opening movie at frame ~1700.
 The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on

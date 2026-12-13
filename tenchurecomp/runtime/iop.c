@@ -717,6 +717,12 @@ void iop_import(const char *lib, int idx) {
             }
             IR[2] = 0; if (idx == 6) preempt(); return; }
         case 8: case 9: if (A0 < 32) evf[A0].bits &= A1; IR[2] = 0; return;          /* ClearEventFlag */
+        case 13: case 14: { int e = (int)A0, n = 0;   /* (i)ReferEventFlagStatus(id, {attr, option, initBits, currBits, numThreads}):
+                                                         K2SoundDriver (IRX 83ca8) sets its flag only when a thread waits */
+            if (e <= 0 || e >= 32 || !evf[e].used) { IR[2] = (u32)-409; return; }
+            for (int i = 1; i < MAXT; i++) if (th[i].used && th[i].status == TS_WAIT && th[i].wait_type == WT_EVF && th[i].wait_id == e) n++;
+            iw32(A1, 0); iw32(A1 + 4, 0); iw32(A1 + 8, 0); iw32(A1 + 12, evf[e].bits); iw32(A1 + 16, (u32)n);
+            IR[2] = 0; return; }
         case 10: case 11: { int e = (int)A0;                                         /* WaitEventFlag(id, bits, mode, result) / Poll */
             if (e <= 0 || e >= 32 || !evf[e].used) { IR[2] = (u32)-409; return; }
             u32 hit = evf[e].bits & A1;

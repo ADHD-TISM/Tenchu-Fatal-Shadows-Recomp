@@ -5,8 +5,9 @@ to native Windows code. The game's MIPS code is translated to C ahead of time an
 runs against a PC runtime (graphics, sound, pads, memory card).
 
 **Status: very early. Not playable.** It boots through the memory card check, the
-SEGA, FROM SOFTWARE and K2 logos and plays the opening movie. It stops at the
-first "Loading" screen after the movie.
+SEGA, FROM SOFTWARE and K2 logos, the opening movie, the title screen and menus,
+creates a save file, and loads the first mission. Graphics in the level are still
+wrong and nothing is tested by hand yet.
 
 ## You need your own game
 
