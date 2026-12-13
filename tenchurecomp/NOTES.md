@@ -123,6 +123,11 @@ Fixed:
 - **Sound** in the level is real audio (SPU_WAV, diff/RMS 0.2; 112 key-ons on the route);
   not heard by ear yet. Clips: shots/level_audio.mp3, shots/movie_audio.mp3.
 - Controls: the D-pad turns Rin in the level (scripted); Up did not move her (wall?).
+- Main menu Level Select is locked on a fresh save (cursor reaches it, X does nothing):
+  other levels need missions cleared by hand (or a save from a later point).
+- Hand test: `Play Tenchu.lnk` in the game folder (tenchurecomp\build\tenchu.exe ..\disc,
+  run from tenchurecomp; settings in tenchurecomp\tenchu.ini, log tenchu.log). disc\memcard
+  already holds a save made by the early test runs.
 
 Open:
 - (history) **Depth fog was missing.** Per frame: `fb 0/8/2 msk 3fff tex e00/8/32` (the Z buffer read
