@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build wrc.exe: generated EE code (gen/) + runtime. Objects cached in build/.
+# Build tenchu.exe: generated EE code (gen/) + runtime. Objects cached in build/.
 set -e
 cd "$(dirname "$0")"
 CC=${CC:-clang}
@@ -22,5 +22,5 @@ ls gen/*.c gen_iop/*.c gen_vu/*.c runtime/*.c | xargs -P 16 -I{} sh -c '
 # link the objects of the current sources only: a regen that makes fewer gen/ or
 # gen_vu/ files leaves stale objects behind, and a glob would link them too
 OBJS=$(ls gen/*.c gen_iop/*.c gen_vu/*.c runtime/*.c | tr '/' '_' | sed 's/\.c$/.o/; s|^|build/objt/|')
-$CC -g $OBJS -o build/wrc_trace.exe -Wl,--stack,67108864 -lwinmm -lgdi32 -luser32 -lopengl32
-echo "built build/wrc_trace.exe"
+$CC -g $OBJS -o build/tenchu_trace.exe -Wl,--stack,67108864 -lwinmm -lgdi32 -luser32 -lopengl32
+echo "built build/tenchu_trace.exe"

@@ -168,13 +168,13 @@ static void set(const char *k, char *v, int line) {
             int s[2] = { PS_NONE, PS_NONE }, n = 0;
             for (char *p = strtok(v, ","); p && n < 2; p = strtok(NULL, ",")) {
                 int c = parse_source(trim(p));
-                if (c < 0) { LOG("wrc.ini line %d: unknown gamepad input \"%s\" for %s (use a b x y lb rb lt rt back start ls rs dpad_up ... lstick_up ... rstick_right none)\n", line, trim(p), k); return; }
+                if (c < 0) { LOG("tenchu.ini line %d: unknown gamepad input \"%s\" for %s (use a b x y lb rb lt rt back start ls rs dpad_up ... lstick_up ... rstick_right none)\n", line, trim(p), k); return; }
                 s[n++] = c;
             }
             g_cfg.padmap[b][0] = s[0]; g_cfg.padmap[b][1] = s[1];
             return;
         }
-        LOG("wrc.ini line %d: unknown setting %s\n", line, k);
+        LOG("tenchu.ini line %d: unknown setting %s\n", line, k);
     }
     else {
         for (int b = 0; b < CFG_NKEYS; b++) {
@@ -182,13 +182,13 @@ static void set(const char *k, char *v, int line) {
             int vk[2] = { 0, 0 }, n = 0;
             for (char *p = strtok(v, ","); p && n < 2; p = strtok(NULL, ",")) {
                 int c = parse_key(trim(p));
-                if (c < 0) { LOG("wrc.ini line %d: unknown key \"%s\" for %s\n", line, trim(p), k); return; }
+                if (c < 0) { LOG("tenchu.ini line %d: unknown key \"%s\" for %s\n", line, trim(p), k); return; }
                 vk[n++] = c;
             }
             g_cfg.keys[b][0] = vk[0]; g_cfg.keys[b][1] = vk[1];
             return;
         }
-        LOG("wrc.ini line %d: unknown setting %s\n", line, k);
+        LOG("tenchu.ini line %d: unknown setting %s\n", line, k);
     }
 }
 
@@ -196,7 +196,7 @@ static char loaded_path[MAX_PATH];   /* config_save writes back here (made if mi
 
 /* WRC_SET="key=value;key=value" (tests): settings on top of wrc.ini, never written to it */
 static void config_env(void) {
-    const char *e = getenv("WRC_SET");
+    const char *e = getenv("TENCHU_SET");
     if (!e || !*e) return;
     char buf[4096]; snprintf(buf, sizeof buf, "%s", e);
     for (char *t = buf, *next; t; t = next) {   /* not strtok: set() uses strtok for bindings (Codex) */
@@ -205,7 +205,7 @@ static void config_env(void) {
         if (!eq) continue;
         *eq = 0; set(trim(t), trim(eq + 1), 0);
     }
-    LOG("config: WRC_SET %s\n", e);
+    LOG("config: TENCHU_SET %s\n", e);
 }
 void config_load(const char *path) {
     snprintf(loaded_path, sizeof loaded_path, "%s", path);

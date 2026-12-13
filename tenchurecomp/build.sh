@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build wrc.exe: generated EE code (gen/) + runtime. Objects cached in build/.
+# Build tenchu.exe: generated EE code (gen/) + runtime. Objects cached in build/.
 # JOBS=<n> compiles n files at once (default 16; fewer when memory is short).
 set -e
 cd "$(dirname "$0")"
@@ -23,7 +23,7 @@ ls gen/*.c gen_iop/*.c gen_vu/*.c runtime/*.c | xargs -P ${JOBS:-16} -I{} sh -c 
 # link the objects of the current sources only: a regen that makes fewer gen/ or
 # gen_vu/ files leaves stale objects behind, and a glob would link them too
 OBJS=$(ls gen/*.c gen_iop/*.c gen_vu/*.c runtime/*.c | tr '/' '_' | sed 's/\.c$/.o/; s|^|build/obj/|')
-# Windows resources (runtime/wrc.rc: the manifest that makes the game's code page UTF-8); WINDRES=<path> if the
+# Windows resources (runtime/tenchu.rc: the manifest that makes the game's code page UTF-8); WINDRES=<path> if the
 # toolchain's windres is not on PATH
 for rc in runtime/*.rc; do
   [ -f "$rc" ] || continue     # no .rc: the glob stays as it is
@@ -31,5 +31,5 @@ for rc in runtime/*.rc; do
   (cd runtime && "${WINDRES:-windres}" --no-preprocess "$(basename "$rc")" -O coff -o "../$o") || exit 1
   OBJS="$OBJS $o"
 done
-$CC -g $OBJS -o "${EXE:-build/wrc.exe}" -Wl,--stack,67108864 -lwinmm -lgdi32 -luser32 -lopengl32 -lole32
-echo "built ${EXE:-build/wrc.exe}"
+$CC -g $OBJS -o "${EXE:-build/tenchu.exe}" -Wl,--stack,67108864 -lwinmm -lgdi32 -luser32 -lopengl32 -lole32
+echo "built ${EXE:-build/tenchu.exe}"

@@ -275,7 +275,7 @@ static void handle_close(void) {
     LOG("gs: window closed\n");
     if (menu_save_pending() < 0) {
         asking = 1;
-        int r = MessageBoxA(wnd, "Your menu settings could not be saved to wrc.ini.\n\nClose the game anyway?", "WRC",
+        int r = MessageBoxA(wnd, "Your menu settings could not be saved to tenchu.ini.\n\nClose the game anyway?", "Tenchu",
                             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
         asking = 0;
         if (r != IDYES) { LOG("gs: close cancelled (settings not saved)\n"); return; }
@@ -322,7 +322,7 @@ static ULONGLONG proc_created(HANDLE h) {
    launcher would outlive it. Any failure here (the launcher already gone, its id reused by another process, an
    unreadable start time, no thread) ends the game at once (Codex). */
 void gsgl_watch_program(void) {
-    const char *e = getenv("WRC_WATCH_PID");
+    const char *e = getenv("TENCHU_WATCH_PID");
     DWORD pid = e ? (DWORD)strtoul(e, NULL, 10) : 0;
     if (!pid) return;
     watch_log = (HANDLE)(intptr_t)_get_osfhandle(_fileno(stderr));
@@ -2416,7 +2416,7 @@ int gsgl_init(int show_window, int scale) {
 
     WNDCLASSA wc = { 0 };
     wc.lpfnWndProc = wndproc; wc.hInstance = GetModuleHandleA(NULL);
-    wc.lpszClassName = "wrcrecomp"; wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.style = CS_OWNDC;
+    wc.lpszClassName = "tenchurecomp"; wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.style = CS_OWNDC;
     RegisterClassA(&wc);
     RECT r = { 0, 0, g_cfg.window_w ? g_cfg.window_w : 1280, g_cfg.window_h ? g_cfg.window_h : (g_cfg.widescreen ? 720 : 960) };
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
@@ -2427,7 +2427,7 @@ int gsgl_init(int show_window, int scale) {
         if (wh > mh) { ww = ww * mh / wh; wh = mh; }
         x = mon_rect.left + (mw - ww) / 2; y = mon_rect.top + (mh - wh) / 2;
     }
-    wnd = CreateWindowA("wrcrecomp", "WRC: World Rally Championship", WS_OVERLAPPEDWINDOW | (shown ? WS_VISIBLE : 0),
+    wnd = CreateWindowA("tenchurecomp", "Tenchu: Fatal Shadows", WS_OVERLAPPEDWINDOW | (shown ? WS_VISIBLE : 0),
                         x, y, ww, wh, NULL, NULL, wc.hInstance, NULL);
     if (!wnd) return 0;
     { extern volatile DWORD g_wnd_thread; g_wnd_thread = GetCurrentThreadId(); }   /* gsthread.c: its waits serve sent messages */
@@ -2439,7 +2439,7 @@ int gsgl_init(int show_window, int scale) {
         return 1;
     }
     if (vkmode && !gsvk_attach(wnd)) { LOG("vk: cannot present to the window; OpenGL shows the picture\n"); vkmode = 0; }
-    if (vkmode) glwnd = CreateWindowA("wrcrecomp", "wrcrecomp GL", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, NULL, NULL, wc.hInstance, NULL);
+    if (vkmode) glwnd = CreateWindowA("tenchurecomp", "tenchurecomp GL", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, NULL, NULL, wc.hInstance, NULL);
     if (vkmode && !glwnd) return 0;
     PIXELFORMATDESCRIPTOR pfd = { sizeof pfd, 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, PFD_TYPE_RGBA, 32 };
     dc = GetDC(vkmode ? glwnd : wnd);

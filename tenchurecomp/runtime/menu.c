@@ -51,7 +51,7 @@ static int page, sel2, capture, map_dirty;   /* capture: 1 wait for release, 2 w
 static DWORD capture_t;
 /* the About page (page 2): the version, the licences and the notices */
 static const char *const about[] = {
-    "WRC: World Rally Championship, static recompilation",
+    "Tenchu: Fatal Shadows, static recompilation",
     "",
     "This program: MIT licence, (c) 2026 ADHD-TISM.",
     "No game data is included. The game belongs to its owners.",

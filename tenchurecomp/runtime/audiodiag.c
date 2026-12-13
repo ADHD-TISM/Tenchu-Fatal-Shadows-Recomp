@@ -47,8 +47,8 @@ void audio_diag(int fix_mute) {
         else {
             float lv = 0; BOOL m = 0;
             ISimpleAudioVolume_GetMasterVolume(sv, &lv); ISimpleAudioVolume_GetMute(sv, &m);
-            LOG("audio: wrc.exe mixer volume %d%%%s\n", (int)(lv * 100 + 0.5f), m ? ", MUTED" : "");
-            if (m && fix_mute) { ISimpleAudioVolume_SetMute(sv, FALSE, NULL); LOG("audio: unmuted wrc.exe in the mixer\n"); }
+            LOG("audio: tenchu.exe mixer volume %d%%%s\n", (int)(lv * 100 + 0.5f), m ? ", MUTED" : "");
+            if (m && fix_mute) { ISimpleAudioVolume_SetMute(sv, FALSE, NULL); LOG("audio: unmuted tenchu.exe in the mixer\n"); }
             ISimpleAudioVolume_Release(sv);
         }
         IAudioSessionManager_Release(sm);

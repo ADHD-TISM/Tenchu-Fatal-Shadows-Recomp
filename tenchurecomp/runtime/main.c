@@ -25,8 +25,8 @@ static void missing_code(u32 addr, const char *what) {
         GetCurrentDirectoryA(sizeof cwd, cwd);
         snprintf(msg, sizeof msg, "The game %s %08x, which was not recompiled, and has to stop.\n\n"
                  "The address was added to %s\\missing_entries.txt. Please report it. (Developers: add it "
-                 "to wrcrecomp\\extra_ee.txt and build again; the game then gets past this point.)", what, addr, cwd);
-        MessageBoxA(NULL, msg, "WRC: missing code", MB_OK | MB_ICONERROR);
+                 "to tenchurecomp\\extra_ee.txt and build again; the game then gets past this point.)", what, addr, cwd);
+        MessageBoxA(NULL, msg, "Tenchu: missing code", MB_OK | MB_ICONERROR);
     }
     exit(3);
 }
@@ -50,7 +50,7 @@ static void crash_log(const char *fmt, ...) {
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep);
 static void crash_install(int log_is_file) {
     crash_log_h = (HANDLE)(intptr_t)_get_osfhandle(_fileno(stderr));
-    if (log_is_file) crash_log_name = "wrc.log";
+    if (log_is_file) crash_log_name = "tenchu.log";
     HMODULE dh = LoadLibraryA("dbghelp.dll");
     crash_md = dh ? (minidump_fn)(void *)GetProcAddress(dh, "MiniDumpWriteDump") : NULL;
     SetUnhandledExceptionFilter(crash_filter);
@@ -73,7 +73,7 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     int dumped = 0;
     minidump_fn md = crash_md;
     if (md) {
-        HANDLE f = CreateFileA("wrc_crash.dmp", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        HANDLE f = CreateFileA("tenchu_crash.dmp", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (f != INVALID_HANDLE_VALUE) {
             /* MINIDUMP_EXCEPTION_INFORMATION is packed to 4 (dbghelp.h): the pointer sits at offset 4 */
 #pragma pack(push, 4)
@@ -84,15 +84,15 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
             CloseHandle(f);
         }
     }
-    crash_log("CRASH: %s\n", dumped ? "minidump written to wrc_crash.dmp" : "no minidump (dbghelp.dll missing or failed)");
+    crash_log("CRASH: %s\n", dumped ? "minidump written to tenchu_crash.dmp" : "no minidump (dbghelp.dll missing or failed)");
     if (show_window) {
         char msg[1400];
-        snprintf(msg, sizeof msg, "WRC stopped because of an error (exception %08lx at exe+%llx, frame %llu).\n\n"
+        snprintf(msg, sizeof msg, "Tenchu stopped because of an error (exception %08lx at exe+%llx, frame %llu).\n\n"
                  "Please report it with these files from %s:\n  %s\n%s\n"
                  "(Your memory card files are not affected.)",
                  ep->ExceptionRecord->ExceptionCode, (unsigned long long)(at - (u64)(uintptr_t)base), (unsigned long long)g_frame,
-                 cwd, crash_log_name, dumped ? "  wrc_crash.dmp" : "  (no crash dump could be written)");
-        MessageBoxA(NULL, msg, "WRC: crash", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+                 cwd, crash_log_name, dumped ? "  tenchu_crash.dmp" : "  (no crash dump could be written)");
+        MessageBoxA(NULL, msg, "Tenchu: crash", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     }
     return EXCEPTION_EXECUTE_HANDLER;   /* end the process (exit code = the exception code) */
 }
@@ -253,6 +253,9 @@ static void ws_camera(void) {
  * a change of wrc.ini / our menu's setting is written into the game; a change made in
  * the game's own menu is taken over by our setting; the picture follows the game. */
 void ws_sync(void) {
+    /* WRC's settings block at its global 0x22dd84: those addresses mean nothing in Tenchu.
+       Off until Tenchu's own widescreen setting is found. */
+    { static const int wrc_only = 1; if (wrc_only) { g_ws_active = -1; return; } }
     static int last_cfg = -1, last_game = -1;
     u32 p = mr32(0x0022dd84u);
     if (p < 0x00100000u || p > 0x01ffff00u || (p & 3) || mr32(p) != 0x01000098u) { g_ws_active = -1; return; }   /* not loaded yet */
@@ -267,13 +270,13 @@ void ws_sync(void) {
         /* the boot loads SETTINGS.DAT from the card ~40 frames after the block appears; the
            game's options cannot be reached that early (unskippable logos): keep wrc.ini's */
         mw32(p + 0x28, (u32)(g_cfg.widescreen != 0)); game = g_cfg.widescreen != 0;
-        LOG("ws: the card's settings load changed widescreen; kept %s from wrc.ini (frame %llu)\n", game ? "on" : "off", (unsigned long long)g_frame);
+        LOG("ws: the card's settings load changed widescreen; kept %s from tenchu.ini (frame %llu)\n", game ? "on" : "off", (unsigned long long)g_frame);
     } else if (last_game >= 0 && game != last_game) {         /* changed in the game's own options */
         g_cfg.widescreen = game ? ws_last_wide : WS_OFF;
         LOG("ws: widescreen %s (from the game's options) at frame %llu\n", game ? "on" : "off", (unsigned long long)g_frame);
     } else if (last_game < 0 && game != (g_cfg.widescreen != 0)) {   /* first sight: our setting wins */
         mw32(p + 0x28, (u32)(g_cfg.widescreen != 0)); game = g_cfg.widescreen != 0;
-        LOG("ws: widescreen %s at start (from wrc.ini) at frame %llu\n", game ? "on" : "off", (unsigned long long)g_frame);
+        LOG("ws: widescreen %s at start (from tenchu.ini) at frame %llu\n", game ? "on" : "off", (unsigned long long)g_frame);
     }
     last_cfg = g_cfg.widescreen; last_game = game;
     g_ws_active = game;
@@ -382,17 +385,17 @@ static int log_move(const char *from, const char *to) {
     return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) || GetLastError() == ERROR_FILE_NOT_FOUND;
 }
 static void shift_logs(void) {   /* wrc_rot.log, if there is one, into the row */
-    if (GetFileAttributesA("wrc_rot.log") == INVALID_FILE_ATTRIBUTES) return;
+    if (GetFileAttributesA("tenchu_rot.log") == INVALID_FILE_ATTRIBUTES) return;
     for (int n = 8; n >= 2; n--) {
-        char from[16], to[16]; snprintf(from, sizeof from, "wrc_%d.log", n); snprintf(to, sizeof to, "wrc_%d.log", n + 1);
+        char from[16], to[16]; snprintf(from, sizeof from, "tenchu_%d.log", n); snprintf(to, sizeof to, "tenchu_%d.log", n + 1);
         if (!log_move(from, to)) return;
     }
-    if (log_move("wrc_prev.log", "wrc_2.log")) log_move("wrc_rot.log", "wrc_prev.log");
+    if (log_move("tenchu_prev.log", "tenchu_2.log")) log_move("tenchu_rot.log", "tenchu_prev.log");
 }
 static void rotate_logs(void) {
     shift_logs();   /* one left by a run that stopped here */
-    if (MoveFileExA("wrc.log", "wrc_rot.log", 0)) shift_logs();   /* never over a waiting one */
-    else if (GetFileAttributesA("wrc_rot.log") != INVALID_FILE_ATTRIBUTES) log_move("wrc.log", "wrc_prev.log");
+    if (MoveFileExA("tenchu.log", "tenchu_rot.log", 0)) shift_logs();   /* never over a waiting one */
+    else if (GetFileAttributesA("tenchu_rot.log") != INVALID_FILE_ATTRIBUTES) log_move("tenchu.log", "tenchu_prev.log");
 }
 
 int main(int argc, char **argv) {
@@ -441,17 +444,17 @@ int main(int argc, char **argv) {
     int log_is_file = 0;
     if (GetFileType(GetStdHandle(STD_ERROR_HANDLE)) == FILE_TYPE_CHAR) {
         rotate_logs();
-        if (freopen("wrc.log", "w", stderr)) { setvbuf(stderr, NULL, _IONBF, 0); log_is_file = 1; }
+        if (freopen("tenchu.log", "w", stderr)) { setvbuf(stderr, NULL, _IONBF, 0); log_is_file = 1; }
     }
     crash_install(log_is_file);   /* after the log moved to wrc.log */
     { void gsgl_watch_program(void); gsgl_watch_program(); }   /* WRC_WATCH_PID: close when the launcher's program ends */
     if (!mc_claim()) {
         LOG("another copy of the game is running from this folder\n");
-        if (show_window) MessageBoxA(NULL, "The game is already running from this folder. Close that one first.", "WRC: World Rally Championship", MB_OK | MB_ICONINFORMATION);
+        if (show_window) MessageBoxA(NULL, "The game is already running from this folder. Close that one first.", "Tenchu: Fatal Shadows", MB_OK | MB_ICONINFORMATION);
         return 8;
     }
     { const char *app_version(void); LOG("version: %s\n", app_version()); }
-    config_load("wrc.ini");
+    config_load("tenchu.ini");
     /* a scripted run (PAD_SCRIPT) ignores connected controllers: a resting or
        bumped pad would add input the script did not ask for */
     if (getenv("PAD_SCRIPT") && g_cfg.gamepad) { g_cfg.gamepad = 0; LOG("pad: PAD_SCRIPT set, controllers ignored\n"); }

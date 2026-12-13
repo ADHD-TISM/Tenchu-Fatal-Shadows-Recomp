@@ -105,8 +105,9 @@ Fixed:
   device layer: depth read back, bits built, masked resolve into the CT32 target.
   Then `abe 2201` (ZTST GREATER, alpha 0x48 beyond one depth) and `abe 1010`
   ((Cd - Cs) * Ad + Cs, fog colour 04080b, ZTST GREATER) fog a band of distance. GL reads Ad
-  from a copy of the target (u_dstc on unit 7, dev_batch.dst); **Vulkan still uses Ad = 0x80**
-  (needs the same in the Vulkan shader: tools/vk_shaders_from_gl.py + shaders.py).
+  from a copy of the target (u_dstc on unit 7, dev_batch.dst); Vulkan the same through the draw
+  record's t1.w (tools/vk_shaders_from_gl.py, then `python -I tools/shaders.py build <glslang>`;
+  glslang: Android SDK emulator/lib64/vulkan/glslangValidator.exe). GL and Vulkan frames identical.
   `GS_Z2A=0` off, `Z2A_DUMP=<frame>` writes the alpha as z2a_<frame>.pgm (it shows depth
   with bands where bits 8-14 wrap; the Z tests keep the fog inside one band). The effect at
   the start of mission 1 (close room) is small (mean change 3.5/255); not yet seen in an
@@ -116,7 +117,6 @@ Fixed:
 - Controls: the D-pad turns Rin in the level (scripted); Up did not move her (wall?).
 
 Open:
-- **Depth fog: Vulkan** (see above).
 - (history) **Depth fog was missing.** Per frame: `fb 0/8/2 msk 3fff tex e00/8/32` (the Z buffer read
   as PSMZ16, drawn into the CT32 frame through a CT16 view with FBMSK 0x3fff: depth bits
   land in the alpha/green top bits), then `abe 2201`, then `abe 1010`

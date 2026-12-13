@@ -1440,7 +1440,7 @@ int gsvk_init(void) {
     if (!lib || !(gipa = (PFN_vkGetInstanceProcAddr)(void *)GetProcAddress(lib, "vkGetInstanceProcAddr"))) { LOG("vk: no Vulkan loader (vulkan-1.dll)\n"); return 0; }
     PFN_vkCreateInstance create = (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
     const char *ext[2] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
-    VkApplicationInfo ai = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "wrcrecomp", .apiVersion = VK_API_VERSION_1_2 };
+    VkApplicationInfo ai = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "tenchurecomp", .apiVersion = VK_API_VERSION_1_2 };
     VkInstanceCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &ai, .enabledExtensionCount = 2, .ppEnabledExtensionNames = ext };
     VkResult r = create ? create(&ci, NULL, &vkc.inst) : VK_ERROR_INITIALIZATION_FAILED;
     if (r != VK_SUCCESS) { LOG("vk: cannot make an instance (%d)\n", (int)r); return 0; }
