@@ -1,0 +1,468 @@
+/* Entry point: load the ELF image into EE RAM and run the recompiled code. */
+#include "rt.h"
+#include "config.h"
+#include <stdlib.h>
+#include <math.h>
+#include <windows.h>
+#include <io.h>
+#include <stdarg.h>
+
+ee_state ee;
+int g_log_sys, g_log_io, g_turbo;
+static u64 max_frames;
+
+static const char *elf_name = "SLUS_211.29";
+
+static int show_window = 1;
+
+/* The game reached EE code the recompiler did not generate. In a windowed run
+ * say so on screen instead of just vanishing. */
+static void missing_code(u32 addr, const char *what) {
+    FILE *m = fopen("missing_entries.txt", "a");
+    if (m) { fprintf(m, "%08x\n", addr); fclose(m); }
+    if (show_window) {
+        char msg[2048], cwd[4 * MAX_PATH] = "";   /* UTF-8 paths: up to 3 bytes a letter */
+        GetCurrentDirectoryA(sizeof cwd, cwd);
+        snprintf(msg, sizeof msg, "The game %s %08x, which was not recompiled, and has to stop.\n\n"
+                 "The address was added to %s\\missing_entries.txt. Please report it. (Developers: add it "
+                 "to wrcrecomp\\extra_ee.txt and build again; the game then gets past this point.)", what, addr, cwd);
+        MessageBoxA(NULL, msg, "WRC: missing code", MB_OK | MB_ICONERROR);
+    }
+    exit(3);
+}
+
+/* ---- crashes --------------------------------------------------------------------------
+ * An unhandled exception (any thread) is logged with where it happened, a minidump
+ * goes to wrc_crash.dmp in the disc folder (dbghelp.dll, loaded only then), and a
+ * window run says so in a message box with both paths. CRASH_TEST=<frame> raises an
+ * access violation at that frame (to check this path). */
+typedef BOOL (WINAPI *minidump_fn)(HANDLE, DWORD, HANDLE, int, void *, void *, void *);
+/* set by crash_install: the filter takes no CRT stream lock (another thread may
+   have crashed holding it) and loads no DLL (the loader lock) (Codex) */
+static HANDLE crash_log_h = INVALID_HANDLE_VALUE;
+static minidump_fn crash_md;
+static const char *crash_log_name = "the log";
+static void crash_log(const char *fmt, ...) {
+    char b[512]; va_list ap; va_start(ap, fmt); int n = vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    if (n < 0) return; if (n >= (int)sizeof b) n = (int)sizeof b - 1;
+    DWORD w; if (crash_log_h != INVALID_HANDLE_VALUE) WriteFile(crash_log_h, b, (DWORD)n, &w, NULL);
+}
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep);
+static void crash_install(int log_is_file) {
+    crash_log_h = (HANDLE)(intptr_t)_get_osfhandle(_fileno(stderr));
+    if (log_is_file) crash_log_name = "wrc.log";
+    HMODULE dh = LoadLibraryA("dbghelp.dll");
+    crash_md = dh ? (minidump_fn)(void *)GetProcAddress(dh, "MiniDumpWriteDump") : NULL;
+    SetUnhandledExceptionFilter(crash_filter);
+}
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
+    static volatile LONG once;
+    if (InterlockedExchange(&once, 1)) { Sleep(INFINITE); }   /* a second thread crashing meanwhile waits */
+    char cwd[4 * MAX_PATH] = "";   /* UTF-8 paths: up to 3 bytes a letter */
+    GetCurrentDirectoryA(sizeof cwd, cwd);
+    HMODULE base = GetModuleHandleA(NULL);
+    u64 at = (u64)(uintptr_t)ep->ExceptionRecord->ExceptionAddress;
+    crash_log("CRASH: exception %08lx at %p (exe+%llx) on thread %lu, frame %llu, EE ra %08x pc-ish %08x\n",
+        ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress,
+        (unsigned long long)(at - (u64)(uintptr_t)base), GetCurrentThreadId(), (unsigned long long)g_frame, GW(31), GW(31) - 8);
+    if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2) {
+        ULONG_PTR kind = ep->ExceptionRecord->ExceptionInformation[0];
+        crash_log("CRASH: %s address %p\n", kind == 0 ? "reading" : kind == 1 ? "writing" : kind == 8 ? "executing" : "accessing",
+                  (void *)ep->ExceptionRecord->ExceptionInformation[1]);
+    }
+    int dumped = 0;
+    minidump_fn md = crash_md;
+    if (md) {
+        HANDLE f = CreateFileA("wrc_crash.dmp", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            /* MINIDUMP_EXCEPTION_INFORMATION is packed to 4 (dbghelp.h): the pointer sits at offset 4 */
+#pragma pack(push, 4)
+            struct { DWORD tid; EXCEPTION_POINTERS *ep; BOOL client; } mei = { GetCurrentThreadId(), ep, FALSE };
+#pragma pack(pop)
+            /* MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory: small, with the stacks */
+            dumped = md(GetCurrentProcess(), GetCurrentProcessId(), f, 0x1000 | 0x40, &mei, NULL, NULL) != 0;
+            CloseHandle(f);
+        }
+    }
+    crash_log("CRASH: %s\n", dumped ? "minidump written to wrc_crash.dmp" : "no minidump (dbghelp.dll missing or failed)");
+    if (show_window) {
+        char msg[1400];
+        snprintf(msg, sizeof msg, "WRC stopped because of an error (exception %08lx at exe+%llx, frame %llu).\n\n"
+                 "Please report it with these files from %s:\n  %s\n%s\n"
+                 "(Your memory card files are not affected.)",
+                 ep->ExceptionRecord->ExceptionCode, (unsigned long long)(at - (u64)(uintptr_t)base), (unsigned long long)g_frame,
+                 cwd, crash_log_name, dumped ? "  wrc_crash.dmp" : "  (no crash dump could be written)");
+        MessageBoxA(NULL, msg, "WRC: crash", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    }
+    return EXCEPTION_EXECUTE_HANDLER;   /* end the process (exit code = the exception code) */
+}
+void crash_test_check(void) {   /* kernel.c, each vblank */
+    static long long at = -2; if (at == -2) { const char *e = getenv("CRASH_TEST"); at = e ? atoll(e) : -1; }
+    if (at >= 0 && (long long)g_frame == at) { LOG("CRASH_TEST: raising an access violation\n"); *(volatile int *)(uintptr_t)8 = 1; }
+}
+
+ee_fn ee_lookup(u32 addr) {
+    unsigned lo = 0, hi = ee_table_count;
+    while (lo < hi) {
+        unsigned m = (lo + hi) / 2;
+        if (ee_table[m].addr == addr) return ee_table[m].fn;
+        if (ee_table[m].addr < addr) lo = m + 1; else hi = m;
+    }
+    return 0;
+}
+
+/* interp.c: with RECOMP_DISCOVER=1 a missing function is logged once and interpreted, so one run finds them all */
+int interp_on(void);
+int interp_plausible(u32 a);
+void ee_interp(u32 pc);
+static int discover(u32 addr) {
+    static u32 seen[4096]; static unsigned nseen;
+    addr &= 0x1fffffff;
+    if (!interp_on() || !interp_plausible(addr)) return 0;
+    unsigned k = 0;
+    while (k < nseen && seen[k] != addr) k++;
+    if (k == nseen) {
+        if (nseen < sizeof seen / sizeof *seen) seen[nseen++] = addr;
+        LOG("ee: interpreting missing function %08x (ra %08x)\n", addr, GW(31));
+        FILE *m = fopen("missing_entries.txt", "a");
+        if (m) { fprintf(m, "%08x\n", addr); fclose(m); }
+    }
+    ee_interp(addr);
+    return 1;
+}
+
+void ee_call(u32 addr) {
+    ee_fn f = ee_lookup(addr & 0x1fffffff);
+    if (!f) {
+        if (discover(addr)) return;
+        LOG("ee: call to unknown address %08x (ra %08x)\n", addr, GW(31));
+        missing_code(addr, "called");
+    }
+    f();
+}
+
+void call_guest(u32 addr) { ee_call(addr); }
+
+void ee_bad(u32 pc, u32 w) { LOG("ee: bad instruction %08x at %08x\n", w, pc); exit(4); }
+void ee_fallthrough(u32 pc) {
+    if (discover(pc)) return;
+    LOG("ee: fell off function into %08x\n", pc);
+    missing_code(pc, "ran into");
+}
+void ee_break(u32 pc, u32 code) { LOG("ee: break %u at %08x\n", code, pc); }
+
+static void load_elf(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { LOG("cannot open %s\n", path); exit(1); }
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    u8 *d = malloc(n); if (fread(d, 1, n, f) != (size_t)n) exit(1); fclose(f);
+    u32 phoff; u16 phnum; memcpy(&phoff, d + 0x1c, 4); memcpy(&phnum, d + 0x2c, 2);
+    for (int k = 0; k < phnum; k++) {
+        u32 ph[8]; memcpy(ph, d + phoff + 32 * k, 32);
+        if (ph[0] != 1) continue;
+        memcpy(ee_ram + (ph[2] & 0x1ffffff), d + ph[1], ph[4]);
+        memset(ee_ram + (ph[2] & 0x1ffffff) + ph[4], 0, ph[5] - ph[4]);
+    }
+    free(d);
+}
+
+#ifdef EE_WATCH
+u32 ee_watch_lo = 0xffffffffu, ee_watch_hi;
+static int watch_init;
+void ee_watch_hit(u32 a, int n, u64 v) {
+    static int hits;
+    if (hits++ > 400) return;
+#ifdef EE_TRACE
+    extern u32 ee_trace_buf[1 << 22]; extern u32 ee_trace_pos;
+    LOG("watch: frame %llu write%d %08x = %llx  (fn", (unsigned long long)g_frame, n * 8, a, (unsigned long long)v);
+    for (int k = 1; k <= 10; k++) LOG(" %08x", ee_trace_buf[(ee_trace_pos - k) & 0x3fffff]);   /* most recent first */
+    LOG(") a0 %08x a1 %08x a2 %08x s4 %08x ra %08x\n", GW(4), GW(5), GW(6), GW(20), GW(31));
+#else
+    LOG("watch: frame %llu write%d %08x = %llx  ra %08x\n", (unsigned long long)g_frame, n * 8, a, (unsigned long long)v, GW(31));
+#endif
+}
+static void watch_setup(void) {
+    const char *e = getenv("EE_WATCH");
+    if (watch_init++ || !e) return;
+    char *c; u32 lo = (u32)strtoul(e, &c, 16), len = *c == ':' ? (u32)strtoul(c + 1, 0, 16) : 8;
+    ee_watch_lo = lo & 0x1ffffff; ee_watch_hi = ee_watch_lo + len;
+    LOG("watch: EE stores to %08x..%08x\n", ee_watch_lo, ee_watch_hi);
+}
+#else
+static void watch_setup(void) {}
+#endif
+
+#ifdef EE_TRACE
+u32 ee_trace_buf[1 << 22]; u32 ee_trace_pos;
+u32 ee_count_addr[8], ee_count_hits[8]; int ee_count_n;
+static void count_init(void) __attribute__((constructor));
+static void count_init(void) {
+    const char *e = getenv("EE_COUNT");
+    while (e && *e && ee_count_n < 8) { char *x; ee_count_addr[ee_count_n++] = (u32)strtoul(e, &x, 16); e = *x == ',' ? x + 1 : x; if (x == e && *e) break; }
+}
+static void trace_dump(void) {
+    for (int i = 0; i < ee_count_n; i++) LOG("count: fn %08x entered %u times\n", ee_count_addr[i], ee_count_hits[i]);
+    if (getenv("EE_COUNT")) return;     /* counting only: skip the 4M-line trace file */
+    FILE *f = fopen("trace.txt", "w");
+    if (!f) return;
+    u32 n = ee_trace_pos < (1u << 22) ? ee_trace_pos : (1u << 22);
+    for (u32 k = ee_trace_pos - n; k != ee_trace_pos; k++) fprintf(f, "%08x\n", ee_trace_buf[k & 0x3fffff]);
+    fclose(f);
+    LOG("trace: %u entries written to trace.txt\n", n);
+}
+#else
+static void trace_dump(void) {}
+#endif
+
+/* entry hooks: tools/recomp_ee.py emits ee_hook(addr) at the start of the
+ * functions in its HOOKS set, so the runtime can look at or adjust arguments
+ * (ee_hook below); an unknown hooked function logs its arguments (debug). */
+volatile int g_ws_active = -1;
+static int ws_last_wide = WS_16_9;   /* the wide ratio to come back to when the game's own option turns widescreen on */
+/* what is on screen: WS_OFF while the game's option is off, else the chosen ratio */
+int ws_active(void) {
+    int mode = g_cfg.widescreen, on = g_ws_active < 0 ? mode != WS_OFF : g_ws_active;
+    return !on ? WS_OFF : mode != WS_OFF ? mode : ws_last_wide;
+}
+void ws_aspect(int mode, int *an, int *ad) {   /* 21:9 is 43:18, the shape of 3440 x 1440 */
+    static const int n[WS_COUNT] = { 4, 16, 43, 32 }, d[WS_COUNT] = { 3, 9, 18, 9 };
+    *an = n[mode]; *ad = d[mode];
+}
+/* the game's two camera setters take the aspect in f12: 4/3, or 16/9 with its widescreen option. 21:9 and
+   32:9 go in the place of 16/9. The game keeps the value and hands it back (global 0x22df54), so the other
+   wide ratios are replaced too: a change in the menu reaches the race view at once. */
+static void ws_camera(void) {
+    float a = ee.fpr[12].f;
+    if (a != 16.0f / 9.0f && a != 43.0f / 18.0f && a != 32.0f / 9.0f) return;
+    int mode = g_cfg.widescreen;
+    if (mode == WS_OFF) {   /* the game's own option was just turned on and ws_sync has not seen it yet: the
+                               chosen ratio (Codex). Else a 16:9 the game still holds after Off: as before */
+        u32 p = mr32(0x0022dd84u);
+        int on = p >= 0x00100000u && p <= 0x01ffff00u && !(p & 3) && mr32(p) == 0x01000098u && (mr32(p + 0x28) & 1);
+        mode = on ? ws_last_wide : WS_16_9;
+    }
+    int an, ad; ws_aspect(mode, &an, &ad);
+    ee.fpr[12].f = (float)an / (float)ad;
+}
+
+/* Widescreen: WRC has its own option (Options > Graphics > widescreen). With it on,
+ * the game draws anamorphic 16:9 into its 4:3 frame; a 16:9 presentation then shows
+ * the right shapes. The settings block (header 0x01000098, as in SETTINGS.DAT) is
+ * pointed to by the global at 0x22dd84; the widescreen word is at +0x28 (found by an
+ * EE RAM diff with the option off and on, 2026-12-04). Called each vblank (kernel.c):
+ * a change of wrc.ini / our menu's setting is written into the game; a change made in
+ * the game's own menu is taken over by our setting; the picture follows the game. */
+void ws_sync(void) {
+    static int last_cfg = -1, last_game = -1;
+    u32 p = mr32(0x0022dd84u);
+    if (p < 0x00100000u || p > 0x01ffff00u || (p & 3) || mr32(p) != 0x01000098u) { g_ws_active = -1; return; }   /* not loaded yet */
+    int game = mr32(p + 0x28) & 1;
+    static u64 first_valid; if (!first_valid) first_valid = g_frame ? g_frame : 1;
+    if (last_cfg < 0) last_cfg = g_cfg.widescreen;
+    if (g_cfg.widescreen != WS_OFF) ws_last_wide = g_cfg.widescreen;
+    if (g_cfg.widescreen != last_cfg) {                       /* changed on our side (menu, ini): tell the game */
+        mw32(p + 0x28, (u32)(g_cfg.widescreen != 0)); game = g_cfg.widescreen != 0;
+        LOG("ws: widescreen %s (written to the game's setting)\n", game ? "on" : "off");
+    } else if (last_game >= 0 && game != last_game && g_frame - first_valid < 600) {
+        /* the boot loads SETTINGS.DAT from the card ~40 frames after the block appears; the
+           game's options cannot be reached that early (unskippable logos): keep wrc.ini's */
+        mw32(p + 0x28, (u32)(g_cfg.widescreen != 0)); game = g_cfg.widescreen != 0;
+        LOG("ws: the card's settings load changed widescreen; kept %s from wrc.ini (frame %llu)\n", game ? "on" : "off", (unsigned long long)g_frame);
+    } else if (last_game >= 0 && game != last_game) {         /* changed in the game's own options */
+        g_cfg.widescreen = game ? ws_last_wide : WS_OFF;
+        LOG("ws: widescreen %s (from the game's options) at frame %llu\n", game ? "on" : "off", (unsigned long long)g_frame);
+    } else if (last_game < 0 && game != (g_cfg.widescreen != 0)) {   /* first sight: our setting wins */
+        mw32(p + 0x28, (u32)(g_cfg.widescreen != 0)); game = g_cfg.widescreen != 0;
+        LOG("ws: widescreen %s at start (from wrc.ini) at frame %llu\n", game ? "on" : "off", (unsigned long long)g_frame);
+    }
+    last_cfg = g_cfg.widescreen; last_game = game;
+    g_ws_active = game;
+}
+
+/* debug: tools/recomp_ee.py --bbtrace ADDR logs every basic block of a function */
+void ee_bb(u32 a) {
+    static long long from = -1, to; if (from < 0) { from = getenv("BB_FROM") ? atoll(getenv("BB_FROM")) : 0; to = getenv("BB_TO") ? atoll(getenv("BB_TO")) : (1ll << 62); }
+    if ((long long)g_frame < from || (long long)g_frame > to) return;   /* BB_FROM / BB_TO=<frame>: trace only that range */
+    LOG("bb %08x v0 %08x v1 %08x a0 %08x a1 %08x s0 %08x s1 %08x sp %08x\n", a, GW(2), GW(3), GW(4), GW(5), GW(16), GW(17), GW(29));
+}
+
+int gs_rowcache_get(u32 bitblt, u32 x0, u32 y, u32 out[32]);
+int ee_hook(u32 a) {
+    if (a == 0x001609b0u || a == 0x001608a0u) { ws_camera(); return 0; }
+    if (a == 0x0015abf0u) {   /* the game's fatal error: printf-style message, then an endless error screen */
+        char msg[160]; u32 p = GW(4); int k = 0;
+        while (k < 159 && mr8(p + k)) { msg[k] = (char)mr8(p + k); k++; }
+        msg[k] = 0;
+        LOG("game fatal error at frame %llu: \"%s\" a1 %08x a2 %08x ra %08x\n", (unsigned long long)g_frame, msg, GW(5), GW(6), GW(31));
+        return 0;
+    }
+    if (a == 0x001618e0u) {   /* lens-flare pixel query (x a1, y a2): see gs.c "row cache" */
+        static int on = -1; if (on < 0) { const char *e = getenv("FLARE_ASYNC"); on = !(e && *e == '0'); }
+        extern int g_gs_mt;
+        if (!on || !g_gs_mt) return 0;
+        if (!mr8(GW(28) - 31236)) return 0;                 /* the packet header is not built yet: the game's path */
+        u32 bitblt = mr32(0x700001e0u), psm = (bitblt >> 24) & 63;
+        if (psm != 0x00 && psm != 0x30) return 0;            /* 32-bit colour or Z only (8 qw = 32 pixels) */
+        u32 x = GW(5), x0 = x & 0x7e0, y = GW(6) & 0x7ff;
+        u32 row[32];
+        int have = gs_rowcache_get(bitblt, x0, y, row);
+        /* the next answer: a read on the GS stage. Each one waits for the GPU there (a
+           synchronous download, ~8 ms), so at most one every FLARE_EVERY frames (default
+           4) once a row is cached: the glare then follows the sun up to 4 frames late */
+        /* 4 also with Vulkan's non-waiting Z reads: each read flushes the batch and
+           breaks the indirect runs; every frame gave 82 gaps, every 4 frames 7 (Monaco,
+           sun in view, real time, 2026-12-04) */
+        static int every = -1; if (every < 0) { const char *e = getenv("FLARE_EVERY"); every = e ? atoi(e) : 4; if (every < 1) every = 1; }
+        /* the budget (one refresh per `every` frames) goes to the row queried within the
+           last `every` frames that was refreshed longest ago, so with several rows per
+           frame the first one does not take every refresh (Codex) */
+        static u64 last_req;
+        static struct { u32 bitblt, x0, y; u64 queried, refreshed; } fr[16]; static int fr_next;
+        int me = -1;
+        for (int i = 0; i < 16; i++) if (fr[i].queried && fr[i].bitblt == bitblt && fr[i].x0 == x0 && fr[i].y == y) me = i;
+        if (me < 0) { me = fr_next; fr_next = (fr_next + 1) & 15; fr[me].bitblt = bitblt; fr[me].x0 = x0; fr[me].y = y; fr[me].refreshed = 0; }
+        fr[me].queried = g_frame + 1;                         /* +1: 0 = empty slot */
+        int go = have != 2;
+        if (!go && g_frame - last_req >= (u64)every) {
+            int oldest = me;
+            for (int i = 0; i < 16; i++)
+                if (fr[i].queried && g_frame + 1 - fr[i].queried <= (u64)every && fr[i].refreshed < fr[oldest].refreshed) oldest = i;
+            go = oldest == me;
+        }
+        if (go) { void gst_rowread(u32, u32, u32); gst_rowread(bitblt, x0, y); last_req = g_frame; fr[me].refreshed = g_frame + 1; }
+        if (!have) return 0;                                 /* the first query of a row: the exact, waiting path */
+        for (int k = 0; k < 32; k++) mw32(0x70000230u + 4 * k, row[k]);
+        GD(2) = (u64)(s64)(s32)row[x & 31];
+        { static u64 n; if (++n == 1) LOG("flare: answering the pixel query from the row cache (buffer psm %02x; FLARE_ASYNC=0: wait as the game does)\n", psm); }
+        return 1;
+    }
+    LOG("hook %08x: a0 %08x a1 %08x a2 %08x a3 %08x ra %08x\n", a, GW(4), GW(5), GW(6), GW(7), GW(31));
+    return 0;
+}
+
+static void on_exit_report(void) { trace_dump(); fflush(stdout); fflush(stderr); }
+
+void check_frame_limit(void) {
+    {   /* LOG_VIF_AT=<frame>: VIF + DMA tag logging from that frame on (debug, getenv cached) */
+        static long long at = -2; if (at == -2) { const char *e = getenv("LOG_VIF_AT"); at = e ? atoll(e) : -1; }
+        if (at >= 0 && (long long)g_frame == at) { extern int g_log_vif; g_log_vif = 2; LOG("vif: logging from frame %llu\n", (unsigned long long)g_frame); at = -1; }
+    }
+    {   /* LOG_GS_AT=<frame>[:level]: GS batch logging from that frame on (use with GS_THREAD=0) */
+        static long long at = -2; static int lvl = 2;
+        if (at == -2) { const char *e = getenv("LOG_GS_AT"); at = e ? atoll(e) : -1; if (e && strchr(e, ':')) lvl = atoi(strchr(e, ':') + 1); }
+        if (at >= 0 && (long long)g_frame == at) { extern int g_log_gs; g_log_gs = lvl; LOG("gs: logging (level %d) from frame %llu\n", lvl, (unsigned long long)g_frame); at = -1; }
+    }
+    if (max_frames && g_frame >= max_frames) {
+        extern void kernel_dump(void);
+        LOG("frame limit reached\n"); kernel_dump(); ipu_stats();
+        if (getenv("EE_DUMP")) { FILE *f = fopen(getenv("EE_DUMP"), "wb"); if (f) { fwrite(ee_ram, 1, 32 << 20, f); fclose(f); } }
+        gst_sync(); gst_stats();
+        { void gsgl_stats(void), vif_stats(void), vu_stats(void), gs_clut_stats(void); gsgl_stats(); gs_clut_stats(); vif_stats(); vu_stats(); spu2_stats(); }
+        { extern u64 n_poll_skips, n_poll_skipped_cycles;
+          LOG("hw: %llu poll loops skipped ahead, %.1f s of emulated time\n", (unsigned long long)n_poll_skips, n_poll_skipped_cycles / 294912000.0);
+          { extern u64 n_csr_syncs, n_csr_early, n_rb_syncs, n_rb_qw; extern u32 g_csr_spin_ra;
+            LOG("hw: GS drains: %llu in CSR spins (last ra %08x), %llu FINISH answered early, %llu read-backs (%llu qw)\n",
+                (unsigned long long)n_csr_syncs, g_csr_spin_ra, (unsigned long long)n_csr_early, (unsigned long long)n_rb_syncs, (unsigned long long)n_rb_qw); } }
+        exit(0);
+    }
+}
+
+/* The last run's wrc.log becomes wrc_prev.log, older ones move down to wrc_9.log. It moves aside first
+   (wrc_rot.log): if another copy holds it open, that fails and the older logs stay where they are. A move that
+   fails (a viewer holds a file) stops the shift, so no newer log goes over an older one; wrc_rot.log waits
+   for the next run. */
+static int log_move(const char *from, const char *to) {
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) || GetLastError() == ERROR_FILE_NOT_FOUND;
+}
+static void shift_logs(void) {   /* wrc_rot.log, if there is one, into the row */
+    if (GetFileAttributesA("wrc_rot.log") == INVALID_FILE_ATTRIBUTES) return;
+    for (int n = 8; n >= 2; n--) {
+        char from[16], to[16]; snprintf(from, sizeof from, "wrc_%d.log", n); snprintf(to, sizeof to, "wrc_%d.log", n + 1);
+        if (!log_move(from, to)) return;
+    }
+    if (log_move("wrc_prev.log", "wrc_2.log")) log_move("wrc_rot.log", "wrc_prev.log");
+}
+static void rotate_logs(void) {
+    shift_logs();   /* one left by a run that stopped here */
+    if (MoveFileExA("wrc.log", "wrc_rot.log", 0)) shift_logs();   /* never over a waiting one */
+    else if (GetFileAttributesA("wrc_rot.log") != INVALID_FILE_ATTRIBUTES) log_move("wrc.log", "wrc_prev.log");
+}
+
+int main(int argc, char **argv) {
+    const char *disc = ".";
+    int gs_scale = 2, scale_given = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--log-sys") && i + 1 < argc) g_log_sys = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--log-io")) g_log_io = 1;
+        else if (!strcmp(argv[i], "--log-ipu")) { extern int g_log_ipu; g_log_ipu = 1; }
+        else if (!strcmp(argv[i], "--no-movies")) { extern int g_no_movies; g_no_movies = 1; }
+        else if (!strcmp(argv[i], "--log-iop")) { extern int g_log_iop; g_log_iop = 1; }
+        else if (!strcmp(argv[i], "--turbo")) { g_turbo = 1; extern int g_turbo_cli; g_turbo_cli = 1; }
+        else if (!strcmp(argv[i], "--no-audio")) g_no_audio = 1;
+        else if (!strcmp(argv[i], "--log-mc")) { extern int g_log_mc; g_log_mc = 1; }
+        else if (!strcmp(argv[i], "--log-frames")) { extern int g_log_frames; g_log_frames = 1; }
+        else if (!strcmp(argv[i], "--log-spu") && i + 1 < argc) g_log_spu = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--log-pad")) { extern int g_log_pad; g_log_pad = 1; }
+        else if (!strcmp(argv[i], "--no-window")) show_window = 0;
+        else if (!strcmp(argv[i], "--scale") && i + 1 < argc) { i++; gs_scale = strcmp(argv[i], "auto") ? atoi(argv[i]) : SCALE_MATCH; scale_given = 1; }
+        else if (!strcmp(argv[i], "--image") && i + 1 < argc) {
+            /* made absolute now: the disc folder below becomes the current directory */
+            /* UTF-8 (utf8.manifest) takes up to 3 bytes a letter: room for that; a name still too long fails here,
+               not later with a cut path (Codex) */
+            static char full[4 * MAX_PATH]; extern const char *g_disc_image;
+            DWORD n = GetFullPathNameA(argv[++i], sizeof full, full, NULL);
+            if (n == 0 || n >= sizeof full) { LOG("disc image path too long: %s\n", argv[i]); return 1; }
+            g_disc_image = full;
+        }
+        else if (!strcmp(argv[i], "--log-vif") && i + 1 < argc) { extern int g_log_vif; g_log_vif = atoi(argv[++i]); }
+        else if (!strcmp(argv[i], "--log-gs") && i + 1 < argc) { extern int g_log_gs; g_log_gs = atoi(argv[++i]); }
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = strtoull(argv[++i], 0, 10);
+        else disc = argv[i];
+    }
+    setvbuf(stderr, NULL, _IONBF, 0);
+    atexit(on_exit_report);
+    { void prof_init(void); prof_init(); }
+    watch_setup();
+    if (!SetCurrentDirectoryA(disc)) { LOG("cannot enter disc folder %s\n", disc); return 1; }
+    /* above normal: background work (builds, other programs) must not take the
+       EE and graphics threads' time; frames late by that were audio underruns */
+    SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    /* A normal launch (stderr is the console, e.g. the Play WRC shortcut with its
+       window minimized) keeps the log in the disc folder: wrc.log for this run,
+       wrc_prev.log for the one before, then wrc_2.log to wrc_9.log (10 runs).
+       Test runs redirect stderr and are left alone. */
+    int log_is_file = 0;
+    if (GetFileType(GetStdHandle(STD_ERROR_HANDLE)) == FILE_TYPE_CHAR) {
+        rotate_logs();
+        if (freopen("wrc.log", "w", stderr)) { setvbuf(stderr, NULL, _IONBF, 0); log_is_file = 1; }
+    }
+    crash_install(log_is_file);   /* after the log moved to wrc.log */
+    { void gsgl_watch_program(void); gsgl_watch_program(); }   /* WRC_WATCH_PID: close when the launcher's program ends */
+    if (!mc_claim()) {
+        LOG("another copy of the game is running from this folder\n");
+        if (show_window) MessageBoxA(NULL, "The game is already running from this folder. Close that one first.", "WRC: World Rally Championship", MB_OK | MB_ICONINFORMATION);
+        return 8;
+    }
+    { const char *app_version(void); LOG("version: %s\n", app_version()); }
+    config_load("wrc.ini");
+    /* a scripted run (PAD_SCRIPT) ignores connected controllers: a resting or
+       bumped pad would add input the script did not ask for */
+    if (getenv("PAD_SCRIPT") && g_cfg.gamepad) { g_cfg.gamepad = 0; LOG("pad: PAD_SCRIPT set, controllers ignored\n"); }
+    if (g_cfg.scale && !scale_given) gs_scale = g_cfg.scale;
+    if (!g_cfg.frame_limit) g_turbo = 1;
+    hw_init();
+    { void ipu_init(void); ipu_init(); }
+    { void gs_init(int, int); gs_init(show_window, gs_scale); }
+    gst_init();
+    spu2_init();
+    load_elf(elf_name);
+    sif_init();
+    kernel_init();
+    ee.fcr31 = 0x01000001;
+    GD(29) = 0x01f00000;
+    ee.intr_enabled = 1;   /* the kernel starts the ELF with EIE set; Tenchu's StartThread wrapper checks it */
+    LOG("boot: entry %08x, %u functions\n", ee_entry, ee_table_count);
+    ee_call(ee_entry);
+    LOG("boot: entry returned\n");
+    return 0;
+}

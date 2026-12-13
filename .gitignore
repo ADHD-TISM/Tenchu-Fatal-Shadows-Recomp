@@ -1,0 +1,24 @@
+# Whitelist: only the project's own source is tracked.
+# Never commit game data: the disc, the game image, generated code (gen*/ embed
+# or translate game code), extracted IOP modules, VU1 code snapshots, builds,
+# logs, screenshots.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/tenchurecomp/
+
+/tenchurecomp/*
+!/tenchurecomp/NOTES.md
+!/tenchurecomp/build.sh
+!/tenchurecomp/THIRD_PARTY_LICENSES.txt
+!/tenchurecomp/build_trace.sh
+!/tenchurecomp/regen.sh
+!/tenchurecomp/extra_ee.txt
+!/tenchurecomp/runtime/
+!/tenchurecomp/tools/
+!/tenchurecomp/docs/
+!/tenchurecomp/gen_vu/
+/tenchurecomp/gen_vu/*
+!/tenchurecomp/gen_vu/*.pcs
+/tenchurecomp/tools/__pycache__/
