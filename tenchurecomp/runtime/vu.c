@@ -685,7 +685,8 @@ static void vu_interp_state(vu_t *v, u32 pc, int n, int end_after, int branch_pe
     }
 }
 
-void vu1_start(u32 pc) { vu_run(1, pc); }
+volatile unsigned g_vu1_starts;   /* main.c ws_sync: VU1 runs only while Tenchu draws 3D */
+void vu1_start(u32 pc) { g_vu1_starts++; vu_run(1, pc); }
 /* MAC/status flags reach FSAND & co 4 pairs after the op (FLAG_LAT=0: at once, the
    old behaviour). WRC's culling and clip decisions read them exactly 4 pairs on.
    With the delay every flag update is kept, also in recompiled code (its flag

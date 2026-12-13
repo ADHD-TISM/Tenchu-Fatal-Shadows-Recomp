@@ -220,10 +220,14 @@ static void trace_dump(void) {}
 volatile int g_ws_active = -1;
 static int ws_last_wide = WS_16_9;   /* the wide ratio to come back to when the game's own option turns widescreen on */
 /* what is on screen: WS_OFF while the game's option is off, else the chosen ratio */
-int ws_active(void) {
+static int ws_mode(void) {
     int mode = g_cfg.widescreen, on = g_ws_active < 0 ? mode != WS_OFF : g_ws_active;
     return !on ? WS_OFF : mode != WS_OFF ? mode : ws_last_wide;
 }
+/* the shape of the picture on screen: wide only while the game draws its 3D view (see ws_sync),
+   so the title, menus and story pages, drawn for 4:3, keep their shape */
+static volatile int g_ws_2d = 1;
+int ws_active(void) { return g_ws_2d ? WS_OFF : ws_mode(); }
 void ws_aspect(int mode, int *an, int *ad) {   /* 21:9 is 43:18, the shape of 3440 x 1440 */
     static const int n[WS_COUNT] = { 4, 16, 43, 32 }, d[WS_COUNT] = { 3, 9, 18, 9 };
     *an = n[mode]; *ad = d[mode];
@@ -253,7 +257,7 @@ static void ws_camera(void) {
  * grows by the same factor, or the sides would stay empty. Where to look came from the PCSX2
  * community widescreen patch for this disc (it writes 0.75 and 684.0). Called each vblank (kernel.c). */
 static float ws_xaspect(void) {
-    int mode = ws_active(); if (mode == WS_OFF) return 1.0f;
+    int mode = ws_mode(); if (mode == WS_OFF) return 1.0f;
     int an, ad; ws_aspect(mode, &an, &ad);
     return (4.0f * ad) / (3.0f * an);
 }
@@ -262,7 +266,17 @@ u32 ws_clip_width(void) {
 }
 void ws_sync(void) {
     static u32 last;                                  /* the value we wrote last */
-    g_ws_active = -1;                                 /* no game option: ws_active() follows g_cfg */
+    g_ws_active = -1;                                 /* no game option: ws_mode() follows g_cfg */
+    /* 2D (4:3) once VU1 has not run for 20 frames, wide at once when it runs. VU1 runs only for the
+       3D world (from the level's first frame); the 3D view setup itself also runs behind the title
+       and menus, so it is no sign (checked along the route, 2026-12-13) */
+    extern volatile unsigned g_vu1_starts; static unsigned seen; static u64 vu1_frame;
+    if (g_vu1_starts != seen) { seen = g_vu1_starts; if (g_frame > 60) vu1_frame = g_frame + 1; }   /* one run at boot (frame 4) */
+    int is2d = !vu1_frame || g_frame + 1 - vu1_frame > 20;
+    if (is2d != g_ws_2d) {
+        g_ws_2d = is2d;
+        if (ws_mode() != WS_OFF) LOG("ws: picture %s at frame %llu\n", is2d ? "4:3 (no 3D view)" : "wide (3D view)", (unsigned long long)g_frame);
+    }
     float want = ws_xaspect(); u32 w; memcpy(&w, &want, 4);
     u32 cur = mr32(0x004fd8d4u);
     if (cur == w) return;

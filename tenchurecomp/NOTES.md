@@ -226,7 +226,12 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
   - Where to look came from the PCSX2 community widescreen pnach for this disc (0.75 / 684.0).
   - Checked headless at 16:9 and 21:9 (frame 9450, more lanterns on the sides, no empty
     edges); 4:3 frames stay byte-identical. The HUD and menus stretch (as with the pnach).
-  - Not checked: cutscenes in widescreen, 32:9.
+  - The picture is wide only while VU1 runs (the 3D world: from frame ~8283 on the route);
+    after 20 frames without VU1 it goes back to 4:3, so the title, menus, story pages and the
+    save prompt keep their shape (main.c ws_sync, g_vu1_starts in vu.c). The game's 3D view
+    setup (fn 12f5c0) also runs behind the title and menus, so it is no sign. Shape changes
+    are logged ("ws: picture ...").
+  - Not checked: in-engine cutscenes, 32:9, the shape switch in a real window.
 - recomp_ee.py: WRC's HOOKS removed (none was a Tenchu function start).
 
 ## Next
