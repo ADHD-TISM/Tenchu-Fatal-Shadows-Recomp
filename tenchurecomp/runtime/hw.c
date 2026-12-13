@@ -283,19 +283,37 @@ static u32 io_read32_raw(u32 a) {
  * jumps to that event. Timers (their counts move with time) and the IPU are
  * left alone. --log-io turns it off only for logging clarity. */
 u64 n_poll_skips, n_poll_skipped_cycles;
+/* POLL_STATS=1: emulated time skipped per polled register and return address, printed at exit */
+static struct { u32 pa, ra, v; u64 n, cyc; } pstat[64]; static int npstat;
+static void poll_report(void) {
+    for (int i = 0; i < npstat; i++) LOG("hw: poll skip %08x = %08x ra %08x: %llu times, %.2f s\n", pstat[i].pa, pstat[i].v, pstat[i].ra,
+        (unsigned long long)pstat[i].n, pstat[i].cyc / 294912000.0);
+}
+static void poll_stat(u32 pa, u32 ra, u64 cyc, u32 v) {
+    static int on = -1; if (on < 0) { on = getenv("POLL_STATS") != 0; if (on) atexit(poll_report); }
+    if (!on) return;
+    int i = 0; for (; i < npstat; i++) if (pstat[i].pa == pa && pstat[i].ra == ra) break;
+    if (i == npstat) { if (npstat == 64) return; npstat++; pstat[i].pa = pa; pstat[i].ra = ra; }
+    pstat[i].n++; pstat[i].cyc += cyc; pstat[i].v = v;
+}
 u64 n_csr_syncs, n_csr_early, n_rb_syncs, n_rb_qw;   /* full GS drains: CSR spins, FINISH answered early, read-backs */
 u32 g_csr_spin_ra;   /* EE return address of the latest CSR spin (main.c prints it) */
 static int g_fin_armed;   /* the game cleared CSR.FINISH since the last early answer (io_write32) */
-static inline int pollable(u32 pa) {
+static inline int pollable(u32 pa, u32 v) {
     if (pa >= 0x10000000 && pa < 0x10003000) return 0;     /* timers, IPU */
+    /* a DMA channel's CHCR with STR clear: the channel is idle, nothing to wait for. Tenchu's frame
+       code reads D1/D2_CHCR from several sceDmaSync/sceDmaSend calls in a row; counted as a spin, each
+       frame jumped to the next vblank (11.6 s of 56 s skipped, the game ran at 20 fps) */
+    if (pa >= 0x10008000 && pa < 0x1000e000 && (pa & 0xfff) == 0 && !(v & 0x100)) return 0;
     /* GS CSR has its own rule in io_read32 (it depends on the graphics thread) */
     return pa >= 0x10003000 && pa < 0x10010000;
 }
 u32 io_read32(u32 a) {
     u32 v = io_read32_raw(a), pa = a & 0x1fffffff;
     static u32 last_pa, last_v; static u64 last_cyc; static int reps;
-    if (pa == last_pa && v == last_v && ee.cycles - last_cyc < 256 && pollable(pa)) {
+    if (pa == last_pa && v == last_v && ee.cycles - last_cyc < 256 && pollable(pa, v)) {
         if (++reps >= 4 && ee.next_event > ee.cycles) {
+            poll_stat(pa, ee.r[31].w[0], ee.next_event - ee.cycles, v);
             n_poll_skips++; n_poll_skipped_cycles += ee.next_event - ee.cycles;
             ee.cycles = ee.next_event;
             reps = 0;
