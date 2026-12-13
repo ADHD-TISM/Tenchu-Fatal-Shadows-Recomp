@@ -121,6 +121,10 @@ void mmi_exec(u32 w) {
         case 0x06: for (k = 0; k < 8; k++) D.h[k] = S.h[k] == T.h[k] ? 0xffff : 0; break;
         case 0x07: for (k = 0; k < 8; k++) D.sh[k] = S.sh[k] < T.sh[k] ? S.sh[k] : T.sh[k]; break;
         case 0x0a: for (k = 0; k < 16; k++) D.b[k] = S.b[k] == T.b[k] ? 0xff : 0; break;
+        case 0x10: for (k = 0; k < 4; k++) { u64 v = (u64)S.w[k] + T.w[k]; D.w[k] = v > 0xffffffffu ? 0xffffffffu : (u32)v; } break;   /* PADDUW (Tenchu, at boot) */
+        case 0x11: for (k = 0; k < 4; k++) D.w[k] = S.w[k] > T.w[k] ? S.w[k] - T.w[k] : 0; break;                                  /* PSUBUW */
+        case 0x14: for (k = 0; k < 8; k++) { u32 v = (u32)S.h[k] + T.h[k]; D.h[k] = v > 0xffff ? 0xffff : (u16)v; } break;          /* PADDUH */
+        case 0x15: for (k = 0; k < 8; k++) D.h[k] = S.h[k] > T.h[k] ? S.h[k] - T.h[k] : 0; break;                                  /* PSUBUH */
         case 0x12: D.w[0] = T.w[2]; D.w[1] = S.w[2]; D.w[2] = T.w[3]; D.w[3] = S.w[3]; break;
         case 0x16: for (k = 0; k < 4; k++) { D.h[2*k] = T.h[4+k]; D.h[2*k+1] = S.h[4+k]; } break;
         case 0x18: for (k = 0; k < 16; k++) { int v = S.b[k] + T.b[k]; D.b[k] = v > 255 ? 255 : v; } break;

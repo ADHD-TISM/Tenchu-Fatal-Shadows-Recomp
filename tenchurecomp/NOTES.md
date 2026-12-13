@@ -111,7 +111,18 @@ Fixed:
   `GS_Z2A=0` off, `Z2A_DUMP=<frame>` writes the alpha as z2a_<frame>.pgm (it shows depth
   with bands where bits 8-14 wrap; the Z tests keep the fog inside one band). The effect at
   the start of mission 1 (close room) is small (mean change 3.5/255); not yet seen in an
-  open view. All other route screens are byte-identical with and without it.
+  open view. All other route screens are byte-identical with and without it. In an open view
+  (route_walk2, frame 9450) it matters a lot: without the pass the fog blend reads leftover
+  alpha and drowns the distance in dark blue; with it the far lanterns and fence show.
+- **PATH3 with the graphics thread on** (vif.c vif1_scan_flush, gst_vif1_upto): the EE's VIF1 scan
+  queues its block for the worker only when it returns, so a packet released mid-block overtook the
+  previous object's draw (speckles only with threads on). The scan now queues up to the MSKPATH3
+  word first; the worker stops right after that word (stop_word) and keeps the rest of the qword.
+  The flush position is bounded to the block (a stale one sent memory past the block and slipped
+  the worker's stream: "vif1 (worker): unknown ..."). Threaded frames are byte-identical to
+  GS_THREAD=0. Test it with `GS_THREAD=0` vs default when PATH3 work changes.
+- PAD_SCRIPT takes stick directions: lup ldown lleft lright (rup ... for the right stick); Rin
+  runs with the stick (route_walk2: ...,8500:ldown,8800:lleft,9000:lup,9400:lright,9600:-).
 - **Speed in real time** (silent runs: SPU_VOLUME=0, --no-window, --log-frames). The level holds
   60 fps (EE ~2.5 ms a frame). The story pages / menus (frames ~3500-6000) were EE-bound at ~22 ms a
   frame: the movie player runs three priority-1 threads that yield to each other with
