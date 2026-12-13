@@ -308,6 +308,8 @@ void spu2_reset(void) {
         for (int n = 0; n < 24; n++) core[c].v[n].phase = ENV_OFF;
         /* sceSdInit leaves every voice in the dry mix */
         core[c].vmixl = core[c].vmixr = 0xffffff;
+        core[c].endx = 0xffffff;   /* all voices start ended (as PCSX2's core init). Tenchu's K2SoundDriver reports ENDX
+                                      to the game as "voice done"; 0 kept the Loading screen waiting forever */
     }
 }
 
