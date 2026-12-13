@@ -1383,6 +1383,28 @@ static void gsgl_flush_(void) {
             st.miptbp[0], st.miptbw[0], st.miptbp[1], st.miptbw[1], st.miptbp[2], st.miptbw[2], st.miptbp[3], st.miptbw[3]);
     if (g_log_gs > 2) for (u32 i = 0; i < n; i++)
         LOG("   v%u %.2f,%.2f z %.6g c %02x%02x%02x%02x stq %g,%g,%g\n", i, vb[i].x, vb[i].y, vb[i].z, vb[i].r, vb[i].g, vb[i].b, vb[i].a, vb[i].s, vb[i].t, vb[i].q);
+    {   /* GS_SKIP="fbp/fpsm/tbp/tpsm/abcd;..." (diagnostic, hex, * = any): drop matching batches to find
+           which pass makes a fault. Example: GS_SKIP="1800/a" drops every draw to 0x1800 as CT16S
+           (fields left out match anything) */
+        static int init; static struct { long v[5]; } rule[8]; static int nrule;
+        if (!init) {
+            init = 1; const char *e = getenv("GS_SKIP");
+            for (const char *p = e; p && *p && nrule < 8; ) {
+                for (int k = 0; k < 5; k++) {
+                    if (*p == '*') { rule[nrule].v[k] = -1; p++; } else { char *q; rule[nrule].v[k] = strtol(p, &q, 16); p = q; }
+                    if (*p == '/') p++; else { for (int j = k + 1; j < 5; j++) rule[nrule].v[j] = -1; break; }
+                }
+                nrule++; while (*p && *p != ';') p++; if (*p == ';') p++;
+            }
+            if (nrule) LOG("gs: GS_SKIP %s (%d rules)\n", e, nrule);
+        }
+        for (int r = 0; r < nrule; r++) {
+            long abcd = st.abe ? (long)(st.alpha_a << 12 | st.alpha_b << 8 | st.alpha_c << 4 | st.alpha_d) : -2;
+            long got[5] = { (long)st.fbp, (long)st.fpsm, st.tme ? (long)st.tbp : -2, st.tme ? (long)st.tpsm : -2, abcd };
+            int hit = 1; for (int k = 0; k < 5; k++) if (rule[r].v[k] != -1 && rule[r].v[k] != got[k]) hit = 0;
+            if (hit) return;
+        }
+    }
     if (!is_color_psm(st.fpsm)) {
         static int once; if (!once++) LOG("gs: draw to frame psm %x not supported\n", st.fpsm);
         return;

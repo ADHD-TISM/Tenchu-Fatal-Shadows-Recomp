@@ -244,7 +244,12 @@ static void start_cmd(vif_t *v, u32 w) {
     case 0x03: v->base = imm & 0x3ff; break;                       /* BASE */
     case 0x04: v->itops = imm & 0x3ff; break;                      /* ITOP */
     case 0x05: v->mode = imm & 3; break;                           /* STMOD */
-    case 0x06: break;                                               /* MSKPATH3 */
+    case 0x06:                                                      /* MSKPATH3 (hw.c: PATH3 gate) */
+        if (v->unit == 1 && (v->scan || !g_gs_mt)) {   /* the VIF1 the EE drives: the worker copy only replays */
+            int path3_vif_mask(int masked);
+            if (path3_vif_mask((imm >> 15) & 1)) v->stalled = 2;   /* wait for PATH3 (released by vif1_path3_release) */
+        }
+        break;
     case 0x07: v->mark = imm; break;                                /* MARK */
     case 0x10: case 0x11: case 0x13: break;                         /* FLUSHE/FLUSH/FLUSHA */
     case 0x14: case 0x15: case 0x17:                                /* MSCAL/MSCALF/MSCNT */
@@ -451,3 +456,12 @@ void vif_stats(void) {
 
 /* exit report (main.c): VIF1 STAT as the EE sees it */
 u32 vif1_dbg_stat(void) { return vif_reg_read(1, 0); }
+
+/* hw.c: PATH3 started (or a vblank passed) while VIF1 waited at MSKPATH3 0: go on */
+void dma_resume(int ch);
+void vif1_path3_release(void) {
+    vif_t *v = &vif[g_gs_mt ? 2 : 1];
+    if (v->stalled != 2) return;
+    v->stalled = 0;
+    if (drain_pending(v)) dma_resume(1);
+}

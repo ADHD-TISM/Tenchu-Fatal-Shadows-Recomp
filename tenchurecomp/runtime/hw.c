@@ -57,6 +57,87 @@ static u8 *dma_ptr(u32 a, int spr) {
     return ee_ram + (a & 0x01fffff0);
 }
 
+/* ---- PATH3 masking (VIF1 MSKPATH3) ---------------------------------------------------------
+ * Tenchu streams each object's texture through PATH3 (GIF DMA ch2) into two buffers (0x3300 /
+ * 0x3480). Its VIF1 list does, per object: DIRECT (TEX0 for this object), MSKPATH3 0 then
+ * MSKPATH3 1 (one PATH3 packet, this object's texture + CLUT, goes through), then the VU1 draw.
+ * It kicks ch2 just after ch1; on the console VIF1 is still near the start then. Here ch1 runs
+ * at once, so every texture came after every draw (speckled ground). Now:
+ * - ch2 goes packet by packet (GIF tags, EOP) and stops at a packet boundary while masked;
+ * - MSKPATH3 0 lets exactly one waiting packet through;
+ * - if ch2 has not started yet, VIF1 waits at the MSKPATH3 0 (p3_wait) until it does. A vblank
+ *   or the game polling D1_CHCR lets VIF1 go on without it (no deadlock if no texture comes).
+ * PATH3 starts unmasked: a game that never masks sends whole chains as before. */
+static int p3_unmasked = 1, p3_budget, p3_wait, p3_inpkt, p3_eop, p3_force, p3_kicked;
+static u32 p3_left;
+u64 n_p3_pulses, n_p3_waits, n_p3_timeouts;
+void gif_dma(const u8 *p, u32 nqw, int path);
+static u32 path3_send(const u8 *p, u32 nqw) {
+    u32 k = 0;
+    while (k < nqw) {
+        if (!p3_left) {                        /* this quadword is a GIF tag */
+            if (!p3_inpkt) {
+                /* masked: stop between packets. Only while VIF1 runs its list: once VIF1 is idle nothing
+                   would unmask, and Tenchu's menus send PATH3 with the mask left on (it hung there) */
+                if (!p3_unmasked && !p3_budget && !p3_force) break;
+                p3_inpkt = 1;
+            }
+            u64 tag; memcpy(&tag, p + 16 * k, 8);
+            u32 nloop = tag & 0x7fff, flg = (tag >> 58) & 3, nreg = (tag >> 60) & 15;
+            if (!nreg) nreg = 16;
+            p3_eop = (tag >> 15) & 1;
+            p3_left = flg == 0 ? nloop * nreg : flg == 1 ? (nloop * nreg + 1) / 2 : nloop;
+            { extern int g_log_vif; if (g_log_vif) LOG("p3: tag nloop %u flg %u nreg %u eop %u regs %08x%08x budget %d mask %d\n", nloop, flg, nreg, p3_eop,
+                  (u32)(*(const u64 *)(p + 16 * k + 8) >> 32), (u32)*(const u64 *)(p + 16 * k + 8), p3_budget, !p3_unmasked); }
+            k++;
+        } else {
+            u32 take = nqw - k < p3_left ? nqw - k : p3_left;
+            k += take; p3_left -= take;
+        }
+        if (!p3_left && p3_eop) { p3_inpkt = 0; p3_eop = 0; if (p3_budget) p3_budget--; }
+    }
+    if (k) gif_dma(p, k, 3);
+    return k;
+}
+static void dma_continue(int ch);
+static int ch2_pending(void) { return (dma_regs[2][0] & 0x100) && (dmac_ctrl & 1); }
+/* one packet now, with PATH3 masked around it (the game masks again right after) */
+static void path3_one_packet(void) {
+    int was = p3_unmasked; p3_unmasked = 0; p3_budget = 1;
+    dma_continue(2);
+    p3_budget = 0; p3_unmasked = was;
+    n_p3_pulses++;
+}
+/* VIF1 (the unit the EE sees) met MSKPATH3; returns 1 if it must wait for PATH3 */
+int path3_vif_mask(int masked) {
+    { extern int g_log_vif; if (g_log_vif) LOG("p3: MSKPATH3 %d, ch2 %s\n", masked, ch2_pending() ? "waiting" : "idle"); }
+    if (masked) { p3_unmasked = 0; return 0; }
+    p3_unmasked = 1;
+    if (ch2_pending()) { path3_one_packet(); return 0; }
+    /* nothing waiting. Wait only for a PATH3 chain this VIF1 list has not had yet: Tenchu kicks ch2
+       right after ch1 (fn 134b10), and the first pulse comes before that here. Pulses after the
+       chain is used up pass, as on the console (waiting there held the world back by frames) */
+    if (p3_kicked) return 0;
+    p3_wait = 1; n_p3_waits++;
+    return 1;
+}
+void vif1_path3_release(void);   /* vif.c: let a VIF1 that waits for PATH3 go on */
+/* PATH3 held by the mask while VIF1 is idle: nothing will unmask it (Tenchu sends PATH3 alone in its
+   menus with the mask left on from the last list), so it all goes. Called when VIF1 finishes and when
+   the game spins on D2_CHCR. */
+u64 n_p3_flushes;
+static void path3_flush_if_idle(void) {
+    if (!ch2_pending() || (dma_regs[1][0] & 0x100) || p3_force) return;
+    p3_force = 1; dma_continue(2); p3_force = 0; n_p3_flushes++;
+}
+void path3_timeout(void) {   /* vblank: only a VIF1 waiting for PATH3 is let go. Held PATH3 is NOT sent here:
+                                Tenchu kicks ch2 early in the frame and VIF1 much later, often after a vblank;
+                                sending PATH3 then put Rin and the HUD a frame before the world */
+    if (!p3_wait) return;
+    p3_wait = 0; n_p3_timeouts++;
+    vif1_path3_release();
+}
+
 /* Hand nqw quadwords to the channel's device; returns how many it took (a
  * VIF stops early when an i-bit command raised its interrupt). */
 static u32 dma_send(int ch, const u8 *p, u32 nqw) {
@@ -64,7 +145,7 @@ static u32 dma_send(int ch, const u8 *p, u32 nqw) {
     switch (ch) {
     case 0: return vif0_transfer(p, nqw);
     case 1: return vif1_transfer(p, nqw);
-    case 2: gif_dma(p, nqw, 3); return nqw;
+    case 2: return path3_send(p, nqw);
     case 9: {
         u32 sadr = dma_regs[9][8] & 0x3ff0;
         for (u32 k = 0; k < nqw; k++) { memcpy(ee_spr + sadr, p + 16 * k, 16); sadr = (sadr + 16) & 0x3ff0; }
@@ -141,6 +222,8 @@ static void dma_continue(int ch) {
     r[2] = 0;
     r[0] &= ~0x100u;
     dmac_raise(ch);
+    { extern int g_log_vif; if (g_log_vif && (ch == 1 || ch == 2)) LOG("dma%d: done\n", ch); }
+    if (ch == 1) path3_flush_if_idle();   /* VIF1 done: nothing will unmask PATH3 now */
 }
 
 static void dma_run(int ch) {
@@ -176,6 +259,18 @@ static void dma_run(int ch) {
         return;
     }
     if (((r[0] >> 2) & 3) == 1) { r[2] = 0; dma_tag_end[ch] = 0; }   /* chain: start at TADR */
+    { extern int g_log_vif; if (g_log_vif && (ch == 1 || ch == 2)) LOG("dma%d: start, tadr %08x, ra %08x, p3 mask %d wait %d, ch1 %s\n", ch, r[3], ee.r[31].w[0], !p3_unmasked, p3_wait, (dma_regs[1][0] & 0x100) ? "busy" : "idle"); }
+    if (ch == 1) p3_kicked = 0;   /* a new VIF1 list: PATH3 for it not kicked yet */
+    if (ch == 2) {
+        p3_kicked = 1;
+        p3_left = 0; p3_inpkt = 0; p3_eop = 0;
+        if (p3_wait) {   /* VIF1 waits at a MSKPATH3 0: this chain's first packet is its texture */
+            p3_wait = 0;
+            path3_one_packet();
+            vif1_path3_release();
+            return;
+        }
+    }
     dma_continue(ch);
 }
 
@@ -312,6 +407,12 @@ u32 io_read32(u32 a) {
     u32 v = io_read32_raw(a), pa = a & 0x1fffffff;
     static u32 last_pa, last_v; static u64 last_cyc; static int reps;
     if (pa == last_pa && v == last_v && ee.cycles - last_cyc < 256 && pollable(pa, v)) {
+        if (reps + 1 >= 4 && pa == 0x1000a000 && ch2_pending() && !(dma_regs[1][0] & 0x100)) {
+            /* the game spins on D2_CHCR while PATH3 is held with VIF1 idle: send it instead of skipping time */
+            path3_flush_if_idle(); reps = 0;
+            v = io_read32_raw(a); last_pa = pa; last_v = v; last_cyc = ee.cycles;
+            return v;
+        }
         if (++reps >= 4 && ee.next_event > ee.cycles) {
             poll_stat(pa, ee.r[31].w[0], ee.next_event - ee.cycles, v);
             n_poll_skips++; n_poll_skipped_cycles += ee.next_event - ee.cycles;

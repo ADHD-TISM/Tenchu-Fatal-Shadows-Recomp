@@ -364,7 +364,10 @@ void check_frame_limit(void) {
             { u32 *hw_dma_regs(int ch); extern u32 dmac_ctrl, dmac_stat, vif1_dbg_stat(void);
               for (int ch = 0; ch < 3; ch++) { u32 *r = hw_dma_regs(ch);
                   LOG("dma: ch%d chcr %08x madr %08x qwc %04x tadr %08x\n", ch, r[0], r[1], r[2], r[3]); }
-              LOG("dma: D_CTRL %08x D_STAT %08x, VIF1_STAT %08x\n", dmac_ctrl, dmac_stat, vif1_dbg_stat()); }
+              LOG("dma: D_CTRL %08x D_STAT %08x, VIF1_STAT %08x\n", dmac_ctrl, dmac_stat, vif1_dbg_stat());
+              extern u64 n_p3_pulses, n_p3_waits, n_p3_timeouts, n_p3_flushes;
+              LOG("path3: %llu packets let through by MSKPATH3 0, %llu VIF1 waits for PATH3, %llu ended by a vblank, %llu held chains sent with VIF1 idle\n",
+                  (unsigned long long)n_p3_pulses, (unsigned long long)n_p3_waits, (unsigned long long)n_p3_timeouts, (unsigned long long)n_p3_flushes); }
             LOG("hw: GS drains: %llu in CSR spins (last ra %08x), %llu FINISH answered early, %llu read-backs (%llu qw)\n",
                 (unsigned long long)n_csr_syncs, g_csr_spin_ra, (unsigned long long)n_csr_early, (unsigned long long)n_rb_syncs, (unsigned long long)n_rb_qw); } }
         exit(0);
