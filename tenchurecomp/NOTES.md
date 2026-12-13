@@ -75,6 +75,41 @@ One VU1 program runs interpreted (db6ea4c024c1c8e4). No sound check yet.
 Still logged once per run: syscall 0x63 (a0=0xf, pc 10fd14, returns 0),
 MMI 70000c28 (fn 28 sa 10) unimplemented.
 
+## Graphics in the level (2026-12-13)
+
+Fixed:
+- **PATH3 masking** (hw.c "PATH3 masking", vif.c MSKPATH3). Each object's texture and
+  CLUT are streamed through PATH3 (GIF DMA ch2) into 0x3300 / 0x3480; the VIF1 list does
+  per object: DIRECT (TEX0), MSKPATH3 0, MSKPATH3 1 (one PATH3 packet through), VU1 draw.
+  fn 134b10 kicks ch1 then ch2 at once; the ch1 DMAC handler (fn 1356b0) kicks the
+  post-effect PATH3 chain (fn 134c40) when the list ends. MSKPATH3 was ignored: all
+  textures came after all draws (speckled ground). Rules now: ch2 stops between GIF
+  packets while masked; MSKPATH3 0 lets one waiting packet through; VIF1 waits at a pulse
+  only while this list's ch2 has not been kicked yet; a held chain goes when VIF1 ends
+  or the game spins on D2_CHCR; a vblank only lets a waiting VIF1 go. Exit line
+  "path3: ..." counts it; `--log-vif 1` logs kicks, pulses and GIF tags ("p3:").
+  Wrong turns on the way, all visible as split/white frames: sending held PATH3 at a
+  vblank, making VIF1 wait at pulses after the chain was used up, holding every chain
+  kicked while VIF1 is idle (boot screens went black).
+- **Poll skip** for idle CHCR of channels 8/9 (SPR): the level lost 13 s.
+- **VU1**: 7 programs recompiled (gen_vu/*.pcs; record with VU_RECORD over the route,
+  then `python -I tools/recomp_vu.py gen_vu/vu1_rec.h gen_vu/vu1_*.bin`). VU_CHECK clean.
+  Level ~90 fps turbo; GS stage is the busy one (~10 MB GIF data a frame).
+
+Open:
+- **Depth fog is missing.** Per frame: `fb 0/8/2 msk 3fff tex e00/8/32` (the Z buffer read
+  as PSMZ16, drawn into the CT32 frame through a CT16 view with FBMSK 0x3fff: depth bits
+  land in the alpha/green top bits), then `abe 2201`, then `abe 1010`
+  ((Cd - Cs) * Ad + Cs: fog colour by destination alpha). The renderer neither
+  reinterprets CT16 writes into a CT32 target nor reads destination alpha (Ad is taken
+  as 0x80), so skipping these passes (GS_SKIP) changes nothing in the picture. Needs:
+  format-aliased writes into the target + Ad blending (see WRC docs/gs-date-design.md for
+  the "copy the target, sample it" design).
+- Glow pass at 0x1800 (CT32 256x256 also drawn as CT16S 512 wide): check after the fog.
+- `GS_SKIP="fbp/fpsm/tbp/tpsm/abcd;..."` (hex, `*` any) drops batches: quickest way to see
+  which pass makes a fault. Run variants in parallel with their own MC_ROOT copies of
+  disc\memcard (the route depends on the save).
+
 ## State 2026-12-13: mission 1 loads
 
 Headless, the scripted route below reaches mission 1 "Daughter of the Hagakure"
