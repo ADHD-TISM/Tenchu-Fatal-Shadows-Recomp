@@ -346,7 +346,7 @@ static GLuint prog, cprog, vao, vbo;
 static struct {
     GLint rtsize, half, yoff, tex, tme, fst, tfx, tcc, linear, rt24, aem, tsize, tmap, wrap, region, ta0;
     GLint atst, aref, afail_pass, fge, fogcol, abe, csel, pabe, fba, abd, sgn, fix, snap;
-    GLint mip[7], mxl, mmin, lcm, mipl, mipk;
+    GLint mip[7], mxl, mmin, lcm, mipl, mipk, dstc, dstread;
 } U;
 static GLint cu_dst, cu_src, cu_tex, cu_alpha1;
 
@@ -370,6 +370,7 @@ static const char *fs_src =
     "layout(location=0, index=0) out vec4 o_col;\n"
     "layout(location=0, index=1) out vec4 o_fac;\n"
     "uniform sampler2D u_tex, u_mip1, u_mip2, u_mip3, u_mip4, u_mip5, u_mip6;\n"
+    "uniform sampler2D u_dstc; uniform int u_dstread;\n"
     "uniform int u_mxl, u_mmin, u_lcm, u_mipl; uniform float u_mipk;\n"
     "uniform int u_tme, u_fst, u_tfx, u_tcc, u_linear, u_rt24, u_aem;\n"
     "uniform vec2 u_tsize; uniform vec4 u_tmap; uniform ivec2 u_wrap; uniform ivec4 u_region; uniform float u_ta0;\n"
@@ -443,7 +444,8 @@ static const char *fs_src =
     "  if (u_afail_pass == 1 && pass) discard;\n"
     "  float aout = (u_fba == 1 && col.a < 128.0) ? col.a + 128.0 : col.a;\n"
     "  if (u_abe == 1 && !(u_pabe == 1 && col.a < 128.0)) {\n"
-    "    float f = u_csel == 0 ? col.a / 128.0 : (u_csel == 2 ? u_fix / 128.0 : 1.0);\n"
+    "    float ad = u_dstread == 1 ? floor(texelFetch(u_dstc, ivec2(gl_FragCoord.xy), 0).a * 255.0 + 0.5) : 128.0;\n"
+    "    float f = u_csel == 0 ? col.a / 128.0 : (u_csel == 2 ? u_fix / 128.0 : ad / 128.0);\n"
     "    float ks = float(u_abd.x) * f + float(u_abd.y);\n"
     "    float kd = float(u_abd.z) * f + float(u_abd.w);\n"
     "    if (u_sgn.x == 1) ks = -ks;\n"
@@ -1060,6 +1062,128 @@ static void wrap_end(target *t, const int *cm, int wrap, u32 mask, int need_old)
     dev_resolve(t->tex, (int)(t->w * S), TH * S, srect_last, cm, wrap_tex, need_old ? old_tex : wrap_tex, wrap, m4);
 }
 
+/* ---- depth to colour bits (Tenchu's depth fog) --------------------------------------
+ * Tenchu reads its Z buffer as a PSMZ16 texture and draws it 1:1 into a PSMCT16 view of the
+ * PSMCT32 frame with a partial FBMSK (0x3fff: the top byte of every 16-bit pixel is written).
+ * Z formats differ from colour formats only by the block XOR 24, at 16 and at 32 bits, so the
+ * 16-bit pixel at (x, y) and the Z16 texel at (x, y) are the same half of the CT32 pixel and
+ * of the Z32 pixel at one position P: the pass copies bits of Z(P) into the colour at P
+ * (0x3fff: depth bytes 1 and 3 into green and alpha), and a later pass blends the fog by that
+ * destination alpha. Here depth stays on the GPU and the CT16 draw would make a separate
+ * target, so the pass is done directly: depth read back, the written bits built per pixel and
+ * merged into the CT32 target with the masked resolve. GS_Z2A=0 turns it off. */
+static dtex z2a_src, z2a_old; static int z2a_w, z2a_h; static u64 n_z2a; static u64 n_ad_copies;
+static u32 ct16_written(u32 m) {   /* FBMSK in RGBA8888 terms -> written bits of a 5551 pixel */
+    u32 w = 0;
+    for (int k = 0; k < 5; k++) {
+        if (!((m >> (3 + k)) & 1)) w |= 1u << k;
+        if (!((m >> (11 + k)) & 1)) w |= 1u << (5 + k);
+        if (!((m >> (19 + k)) & 1)) w |= 1u << (10 + k);
+    }
+    if (!(m >> 31)) w |= 0x8000;
+    return w;
+}
+static int depth_to_colour(const gs_draw_state *st, const gs_vertex *vb, u32 n) {
+    static int off = -1; if (off < 0) { const char *e = getenv("GS_Z2A"); off = e && *e == '0'; }
+    if (off || !st->tme || !n) return 0;
+    if (!(st->tpsm == PSMZ32 || st->tpsm == PSMZ24 || st->tpsm == PSMZ16 || st->tpsm == PSMZ16S)) return 0;
+    if (st->fpsm != PSMCT16 && st->fpsm != PSMCT16S) return 0;
+    static int nlog;
+    target *tc = 0; dtex ztex = 0;
+    for (int i = 0; i < NT; i++) {
+        target *t = &tg[i];
+        if (!t->used) continue;
+        if (!tc && t->fbp == st->fbp && t->w == st->fbw * 64 && (t->psm == PSMCT32 || t->psm == PSMCT24)) tc = t;
+        if (!ztex && t->ztex && t->zbp == st->tbp) ztex = t->ztex;
+    }
+    if (!tc || !ztex) { if (nlog++ < 5) LOG("gs: depth->colour pass at frame %llu: no CT32 target at %x or no depth at %x\n", (unsigned long long)g_frame, st->fbp, st->tbp); return 0; }
+    if (st->tpsm != PSMZ16 || st->fpsm != PSMCT16 || st->tfx != 1) {
+        if (nlog++ < 5) LOG("gs: depth->colour pass at frame %llu: tex psm %x frame psm %x tfx %u not handled\n", (unsigned long long)g_frame, st->tpsm, st->fpsm, st->tfx);
+        return 0;
+    }
+    /* The texture lands on the frame with one shift for the whole batch: texel = pixel + (du, 0)
+       (UV at texel centres, +0.5). du 0: each 16-bit half gets the same half of the depth word.
+       du -8 (Tenchu: 8-pixel strips at x 8-16, 24-32, ...): CT16 pixels 8 apart are the two halves of
+       one 32-bit word, so the high halves get the low halves of depth; du +8 the other way. */
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    float du = 0; int bad = 0;
+    for (u32 i = 0; i < n; i++) {
+        float u = vb[i].s - 0.5f, v = vb[i].t - 0.5f;
+        if (!st->fst) { bad = 1; break; }
+        float a = u - vb[i].x, b = v - vb[i].y;
+        if (i == 0) du = a;
+        if (fabsf(a - du) > 0.25f || fabsf(b) > 0.25f) bad = 1;
+        if (vb[i].x < x0) x0 = vb[i].x; if (vb[i].x > x1) x1 = vb[i].x;
+        if (vb[i].y < y0) y0 = vb[i].y; if (vb[i].y > y1) y1 = vb[i].y;
+    }
+    int idu = (int)lrintf(du);
+    if (bad || !(idu == 0 || idu == -8 || idu == 8)) {
+        if (nlog++ < 5) {
+            LOG("gs: depth->colour pass at frame %llu: texel offset not handled (du %.2f), %u verts fst %u:\n", (unsigned long long)g_frame, du, n, st->fst);
+            for (u32 k = 0; k < n && k < 12; k++) LOG("   v%u %.2f,%.2f stq %g,%g,%g\n", k, vb[k].x, vb[k].y, vb[k].s, vb[k].t, vb[k].q);
+        }
+        return 0;
+    }
+    if (x0 < (float)st->scx0) x0 = (float)st->scx0; if (x1 > (float)st->scx1 + 1) x1 = (float)st->scx1 + 1;
+    if (y0 < (float)st->scy0) y0 = (float)st->scy0; if (y1 > (float)st->scy1 + 1) y1 = (float)st->scy1 + 1;
+    /* the whole width (strips may start at 8) and whole page rows: CT16 pages are 64 rows, CT32 32 */
+    if (x1 - x0 < (float)(st->fbw * 64) - 16.5f) {
+        if (nlog++ < 5) LOG("gs: depth->colour pass at frame %llu: covers x %.1f-%.1f, not the full width\n", (unsigned long long)g_frame, x0, x1);
+        return 0;
+    }
+    u32 p0 = (u32)(y0 + 0.5f) / 64, p1 = ((u32)(y1 + 0.5f) + 63) / 64;
+    u32 r0 = p0 * 32, r1 = p1 * 32;
+    if (r1 > tc->hmax) r1 = tc->hmax;
+    if (r1 <= r0) return 0;
+    u32 w16 = ct16_written(st->fbmsk);
+    u32 W = idu == 0 ? (w16 | w16 << 16) : idu < 0 ? w16 << 16 : w16;   /* the halves this batch writes */
+    int swap = idu != 0;
+    if (nlog++ < 3) LOG("gs: depth->colour pass at frame %llu: fb %x rows %u-%u, z %x, du %d, FBMSK %08x -> bits %08x, TEXA %x/%x aem %u fba %u, ZBUF psm %x\n",
+                        (unsigned long long)g_frame, st->fbp, r0, r1, st->tbp, idu, st->fbmsk, W, st->ta0, st->ta1, st->aem, st->fba, st->zpsm);
+    int iw = (int)(tc->w * S), ih = (int)((r1 - r0) * S), iy = (int)(r0 * S);
+    float *d = malloc((size_t)iw * ih * sizeof(float)); u32 *pix = malloc((size_t)iw * ih * 4);
+    if (!d || !pix) { free(d); free(pix); return 0; }
+    dev_read_depth(tc->tex, ztex, 0, iy, iw, ih, d);
+    for (int k = 0; k < iw * ih; k++) {
+        double zv = (double)d[k] * 4294967296.0;
+        u32 z = zv <= 0 ? 0 : zv >= 4294967295.0 ? 0xffffffffu : (u32)(zv + 0.5);
+        u32 out = 0;
+        for (int half = 0; half < 2; half++) {
+            u32 h = (z >> (16 * (swap ? half ^ 1 : half))) & 0xffff;   /* the texel this half of the frame gets */
+            u32 a8 = (st->aem && !(h & 0x7fff)) ? 0 : (h & 0x8000) ? st->ta1 : st->ta0;
+            if (st->fba) a8 |= 0x80;
+            u32 o = (h & 0x7fff) | ((a8 & 0x80) ? 0x8000u : 0);
+            out |= (o & w16) << (16 * half);
+        }
+        out &= W;
+        pix[k] = out;   /* the CT32 word: R in the low byte, as the target stores it */
+    }
+    {   /* Z2A_DUMP=<frame> (diagnostic): the alpha this pass writes, as z2a_<frame>.pgm */
+        static long dump = -2; if (dump == -2) { const char *e = getenv("Z2A_DUMP"); dump = e ? atol(e) : -1; }
+        if (dump >= 0 && (long)g_frame == dump) {
+            char nm[64]; snprintf(nm, sizeof nm, "z2a_%llu.pgm", (unsigned long long)g_frame);
+            FILE *f = fopen(nm, "wb");
+            if (f) { fprintf(f, "P5\n%d %d\n255\n", iw, ih); for (int k = 0; k < iw * ih; k++) fputc((int)(pix[k] >> 24) * 2 > 255 ? 255 : (int)(pix[k] >> 24) * 2, f); fclose(f); }
+        }
+    }
+    int tw = iw, th = TH * S;
+    if (!z2a_src || tw > z2a_w || th > z2a_h) {
+        if (z2a_src) { dev_tex_free(z2a_src); dev_tex_free(z2a_old); }
+        z2a_w = tw > z2a_w ? tw : z2a_w; z2a_h = th > z2a_h ? th : z2a_h;
+        z2a_src = dev_tex_new(z2a_w, z2a_h, DF_RGBA8); z2a_old = dev_tex_new(z2a_w, z2a_h, DF_RGBA8);
+    }
+    dev_tex_upload(z2a_src, 0, iy, iw, ih, pix);
+    dev_copy_rect(tc->tex, 0, iy, z2a_old, 0, iy, iw, ih);
+    int sc[4] = { 0, iy, iw, ih }, cm[4] = { 1, 1, 1, 1 };
+    u32 keep = ~W;
+    u32 m4[4] = { keep & 0xff, (keep >> 8) & 0xff, (keep >> 16) & 0xff, keep >> 24 };
+    dev_resolve(tc->tex, iw, th, sc, cm, z2a_src, z2a_old, 0, m4);
+    tc->dirty = 1; tc->clean = 0;
+    free(d); free(pix);
+    n_z2a++;
+    return 1;
+}
+
 /* ---- GL device (gsdev.h) ---------------------------------------------------------
  * Everything below the GS logic asks of OpenGL. A dtex is a GL texture name;
  * framebuffers are made per (colour, depth) pair as needed and dropped with
@@ -1247,6 +1371,8 @@ static void gl_dev_draw_batch(const dev_batch *b, const gs_vertex *v, u32 n) {
         U1i(U.abe, 1);
         U1i(U.csel, u->csel);
         U1i(U.pabe, u->pabe);
+        U1i(U.dstread, b->dst != 0);
+        if (b->dst) { cglActiveTexture(GL_TEXTURE0 + 7); cglBindTexture(GL_TEXTURE_2D, b->dst); cglActiveTexture(GL_TEXTURE0); }
         U4i(U.abd, u->abd[0], u->abd[1], u->abd[2], u->abd[3]);
         U2i(U.sgn, u->sgn[0], u->sgn[1]);
         U1f(U.fix, u->fix);
@@ -1405,6 +1531,7 @@ static void gsgl_flush_(void) {
             if (hit) return;
         }
     }
+    if (depth_to_colour(&st, vb, n)) return;   /* Tenchu's depth fog: Z16 texture into a CT16 view */
     if (!is_color_psm(st.fpsm)) {
         static int once; if (!once++) LOG("gs: draw to frame psm %x not supported\n", st.fpsm);
         return;
@@ -1569,7 +1696,22 @@ static void gsgl_flush_(void) {
         u->abd[0] = as - bs; u->abd[1] = ds; u->abd[2] = ad - bd; u->abd[3] = dd;
         u->sgn[0] = neg_s; u->sgn[1] = neg_d;
         u->fix = (float)st.alpha_fix;
-        if (st.alpha_c == 1) { static int once; if (!once++) LOG("gs: blend with destination alpha (approximated as 0x80)\n"); }
+        if (st.alpha_c == 1 && t->psm == PSMCT32) {
+            /* ALPHA C = Ad: the factor is the destination's alpha (Tenchu's depth fog, (Cd - Cs) * Ad + Cs).
+               GL reads it from a copy of the target's scissor rectangle, taken before the batch (a batch
+               that changes alpha under itself sees the old value). Vulkan: still 0x80. */
+            if (!g_vkdev) {
+                static dtex adst; static int adst_w, adst_h;
+                int w = (int)(t->w * S), h = TH * S;
+                if (!adst || w > adst_w || h > adst_h) {
+                    if (adst) dev_tex_free(adst);
+                    adst_w = w > adst_w ? w : adst_w; adst_h = h > adst_h ? h : adst_h;
+                    adst = dev_tex_new(adst_w, adst_h, DF_RGBA8);
+                }
+                dev_copy_rect(t->tex, srect[0], srect[1], adst, srect[0], srect[1], srect[2], srect[3]);
+                B.dst = adst; n_ad_copies++;
+            } else { static int once; if (!once++) LOG("gs: blend with destination alpha (approximated as 0x80 on Vulkan)\n"); }
+        }
     }
     if (st.date) { static int once; if (!once++) LOG("gs: destination alpha test not supported\n"); }
 
@@ -2238,6 +2380,7 @@ void gsgl_stats(void) {
         (unsigned long long)n_batches, (unsigned long long)n_draw_verts, (unsigned long long)n_targets_made,
         (unsigned long long)n_downloads, (unsigned long long)n_dl_rows, (unsigned long long)n_decodes,
         (unsigned long long)n_same_content, (unsigned long long)n_culled);
+    LOG("gs: %llu depth->colour passes (depth fog), %llu blends with destination alpha read from a copy\n", (unsigned long long)n_z2a, (unsigned long long)n_ad_copies);
     LOG("gs: %llu pages handed over on the GPU between targets, %llu page rows read back for it%s\n",
         (unsigned long long)n_handoff_pages, (unsigned long long)n_handoff_rows_dl, handoff_on() ? "" : " (GS_HANDOFF=0)");
     LOG("gs: %llu texture reads used an earlier write-back, %llu async read-backs\n", (unsigned long long)n_sync_skipped, (unsigned long long)n_async_reads);
@@ -2334,6 +2477,7 @@ int gsgl_init(int show_window, int scale) {
     cu_tex = glGetUniformLocation(cprog, "u_tex"); cu_alpha1 = glGetUniformLocation(cprog, "u_alpha1");
     cglUseProgram(prog); glUniform1i(U.tex, 0);
     for (int k = 1; k <= 6; k++) glUniform1i(U.mip[k], k);   /* mip levels 1..6 on texture units 1..6 */
+    U.dstc = glGetUniformLocation(prog, "u_dstc"); U.dstread = glGetUniformLocation(prog, "u_dstread"); glUniform1i(U.dstc, 7);   /* destination copy (Ad) on unit 7 */
     cglUseProgram(cprog); glUniform1i(cu_tex, 0);
     if ((pprog = link(cvs_src, pfs_src))) {
         pu_dst = glGetUniformLocation(pprog, "u_dst"); pu_src = glGetUniformLocation(pprog, "u_src");

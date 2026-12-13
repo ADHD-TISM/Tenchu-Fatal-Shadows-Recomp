@@ -54,6 +54,7 @@ typedef struct {
     int blend_eq;                /* 0 add, 1 subtract (src - dst), 2 reverse subtract (dst - src) */
     int lines;                   /* 1 GL_LINES, else triangles */
     dtex tex[7];                 /* level 0 and mip levels 1..6 */
+    dtex dst;                    /* a copy of the target for blends with destination alpha (ALPHA C = 1); 0: Ad taken as 0x80 (GL only so far) */
     /* alpha test passes: pass 0 draws what passes, pass 1 what fails with afail's masks */
     int pass0, pass1, afail;
     dev_uniforms u;
