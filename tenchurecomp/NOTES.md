@@ -216,7 +216,7 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
   Real time (silent): 0 slow frames in the level, 1 underrun, EE work 2.4 ms per frame.
 - Syscall 0x63 (fn 138070, a0=15, result unused) answers 0 silently; MMI1 PADDUW/PSUBUW/
   PADDUH/PSUBUH added. A full route run now logs no warnings.
-- **Widescreen** (tenchu.ini `widescreen=0|1|21:9|32:9`, F1 menu). The game has no option.
+- **Widescreen** (tenchu.ini `widescreen=0|1|21:9|32:9`, Esc menu). The game has no option.
   - x aspect at 0x4fd8d4 (fn 12eef0 sets 1.0 once; view builders 12f5c0, 1f7160, 1f8970,
     1fe010 read it each frame). ws_sync (main.c, each vblank) writes 4/3 / ratio there,
     only over 1.0 or our own last value.
@@ -233,6 +233,26 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
     are logged ("ws: picture ...").
   - Not checked: in-engine cutscenes, 32:9, the shape switch in a real window.
 - recomp_ee.py: WRC's HOOKS removed (none was a Tenchu function start).
+
+## RecompLauncher (2026-12-13)
+
+- `launcher/` is WRC's generic PS2 launcher (ps2launcher.py, mkmanifest.py, mkrelease.py,
+  release.sh, tests); `launcher/game.json` holds everything Tenchu-specific, and
+  `python -I launcher/mkmanifest.py` writes `recomplauncher.json` from it.
+- New in ps2launcher.py: an IOP module named `elf:<NAME>.IRX` is cut out of the ELF with
+  tools/irxextract.py (Tenchu has no .IRX files on the disc).
+- `vu_recipe.json` (tools/mkvurecipe.py): all 7 VU1 snapshots are rebuilt from SLUS_211.29.
+- WRC's intro skip (pad.c skip_intro) watched WRC's movie sectors in iop.c: removed there, so
+  it can never press X in Tenchu. The setting is gone from the launcher profile.
+- Checked offline (PS2L_CLANG = the RecompDev clang, project = a copy of the tracked files):
+  prepare 35 s, generated EE/IOP/VU code identical to the dev build, SDL3.dll downloaded;
+  the route through `ps2launcher.py run` gives frames 9400/9450 byte-identical to the
+  reference (with the same memory card; an empty card goes to the Tutorial menu instead).
+  test_ps2launcher.py: all passed.
+- Test zip (TRY_RELEASE=1, runner python, WRC's work/pyembed): 11 MB; VirusTotal 0/67, every
+  file inside 0/69 (2026-12-14).
+- To publish: the user pushes the commits and tag v0.1.0; then `PY_EMBED_DIR=<embeddable
+  Python> sh launcher/release.sh v0.1.0` and attach the zip to the GitHub release.
 
 ## Next
 

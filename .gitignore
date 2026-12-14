@@ -7,6 +7,10 @@
 !/README.md
 !/LICENSE
 !/tenchurecomp/
+!/recomplauncher.json
+!/launcher/
+/launcher/dist/
+/launcher/__pycache__/
 
 /tenchurecomp/*
 !/tenchurecomp/NOTES.md
@@ -15,6 +19,7 @@
 !/tenchurecomp/build_trace.sh
 !/tenchurecomp/regen.sh
 !/tenchurecomp/extra_ee.txt
+!/tenchurecomp/vu_recipe.json
 !/tenchurecomp/runtime/
 !/tenchurecomp/tools/
 !/tenchurecomp/docs/

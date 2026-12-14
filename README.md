@@ -1,33 +1,69 @@
 # Tenchu: Fatal Shadows Recomp
 
-A static recompilation of **Tenchu: Fatal Shadows** (PlayStation 2, USA, SLUS-21129)
-to native Windows code. The game's MIPS code is translated to C ahead of time and
-runs against a PC runtime (graphics, sound, pads, memory card).
+> **Early work in progress, but playable.** The game boots, the menus and story
+> pages work, and the first mission plays with sound: sneaking, fighting, dying
+> and saving. Little of the game is checked yet (see below). Install it with
+> [RecompLauncher](https://recomplauncher.com) from the
+> [latest release](https://github.com/ADHD-TISM/Tenchu-Fatal-Shadows-Recomp/releases),
+> or build it yourself from source. If the game reaches code that was not
+> translated, it stops with a message.
 
-**Status: very early. Not playable.** It boots through the memory card check, the
-SEGA, FROM SOFTWARE and K2 logos, the opening movie, the title screen and menus,
-creates a save file, and loads the first mission. Graphics in the level are still
-wrong and nothing is tested by hand yet.
+A native Windows build of **Tenchu: Fatal Shadows** (PlayStation 2, USA,
+SLUS-21129). The game's own program is translated to C and compiled for the
+PC. It is not an emulator: the game code runs natively, and a small runtime
+stands in for the PS2 hardware. Graphics run on your GPU through Vulkan or
+OpenGL.
 
-## You need your own game
+## How to play
 
-This repository holds no game data. You need your own copy of the game as a disc
-image: `SLUS-21129 (1.00).iso` (USA v1.00). Nothing from the game (code, modules,
-movies, sound, textures) is in this repository or will be.
+1. Get [RecompLauncher](https://recomplauncher.com) and add this game from the
+   [latest release](https://github.com/ADHD-TISM/Tenchu-Fatal-Shadows-Recomp/releases)
+   (Settings > Bring Your Games > Pick a Folder, with the release zip unpacked).
+2. Pick your own disc image: **Tenchu: Fatal Shadows, USA (SLUS-21129), version 1.00**,
+   as an `.iso`, or a `.chd` that RecompLauncher turns into an `.iso` beside it.
+3. Run the setup step with the download box ticked. It downloads the C compiler
+   and this project's source (about 190 MB) and builds the game in about a minute.
+4. Press Play. Settings are on the game's page and in the in-game menu (Esc).
+
+**No game data is included.** You need your own copy of the game. The build
+reads the code from your disc and generates the C sources on your PC.
+
+## What works
+
+Checked by hand once, and with scripted runs:
+
+- Boot, logos, the opening movie, the title screen, the menus and the story
+  pages, with music and voices. Memory card saves (files next to the game).
+- Mission 1 (Hagakure Village): running, jumping, crouching, items, fighting
+  a guard, "Mission Failed" and its menu. Textures, the HUD and the depth fog
+  draw right.
+- 60 fps in real time in the level, on a fast PC.
+- Keyboard and gamepads (Xbox-style; PlayStation, Switch and others through
+  SDL 3, which the setup step downloads).
+- Widescreen 16:9, 21:9 and 32:9: a wider 3D view; menus and story pages keep
+  their 4:3 shape. The in-game HUD stretches.
+- Internal resolution up to 8x, picture filters (FSR 1 among them), windowed or
+  full screen, V-Sync.
+
+Not checked yet: anything past the first fight of mission 1, the other
+missions and characters, cut scenes in the levels, two-player modes.
 
 ## Building (developers)
 
-Tools: Git Bash, Python 3, and clang (the RecompDev toolchain).
+Tools: Git Bash, Python 3, and clang (llvm-mingw).
 
 1. Put `SLUS-21129 (1.00).iso` in the repository root.
 2. Take `SYSTEM.CNF`, `SLUS_211.29` and `IOPRP300.IMG` from the image into `disc\`.
 3. Cut out the IOP modules: `python -I tools/irxextract.py ../disc/SLUS_211.29 ../disc/irx` (from `tenchurecomp\`).
 4. Recompile the sound driver: `python -I tools/recomp_iop.py ../disc/irx/K2SOUNDDRIVER.IRX k2snd 80000 gen_iop`.
-5. Recompile the game: `sh regen.sh`.
+5. Recompile the game: `sh regen.sh`. The VU1 programs come from the disc too
+   (`vu_recipe.json`; `launcher/ps2launcher.py` shows how).
 6. Build: `EXE=build/tenchu.exe sh build.sh`.
 7. Run: `build/tenchu.exe ../disc`.
 
-`tenchurecomp/NOTES.md` has the current state, the fixes made so far and the next steps.
+`launcher/` holds the RecompLauncher program (it does all of the above from the
+player's disc). `tenchurecomp/NOTES.md` has the current state, the fixes made
+so far and the next steps.
 
 ## Credits
 

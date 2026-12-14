@@ -1,0 +1,710 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Tenchu: Fatal Shadows",
+  "repo": "ADHD-TISM/Tenchu-Fatal-Shadows-Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Tenchu: Fatal Shadows disc image (USA, SLUS-21129): an .iso.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "chd"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "SLUS-21129"
+        ]
+      },
+      "dumps": [
+        {
+          "name": "Tenchu: Fatal Shadows (USA, v1.00)",
+          "size": 3853975552,
+          "crc32": "646aea3e"
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "python/Tenchu Fatal Shadows.exe"
+    ],
+    "args": [
+      "-I",
+      "{install}/ps2launcher.py",
+      "--root",
+      "{data}",
+      "--disc={input:game}",
+      "run"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "python/Tenchu Fatal Shadows.exe"
+    ],
+    "args": [
+      "-I",
+      "{install}/ps2launcher.py",
+      "--root",
+      "{data}",
+      "--disc={input:game}",
+      "prepare"
+    ],
+    "label": "Translating the game's code from your disc and building it",
+    "done": [
+      "{data}/game/tenchu.exe",
+      "{data}/game/SLUS_211.29"
+    ],
+    "options": [
+      {
+        "id": "downloads",
+        "label": "Download the build tools and the project's source",
+        "note": "From GitHub, kept in the game's folder: this project's source and the llvm-mingw C compiler (about 190 MB), and SDL3 for gamepads (about 1.2 MB).",
+        "required": true,
+        "args": [
+          "--accept-downloads"
+        ]
+      }
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/game/tenchu.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "renderer",
+      "label": "Renderer",
+      "group": "Picture",
+      "help": "How the 3D is drawn. Vulkan is the tested default; OpenGL draws the same picture.",
+      "choices": [
+        {
+          "label": "Vulkan",
+          "set": {
+            "renderer": "vulkan"
+          }
+        },
+        {
+          "label": "OpenGL",
+          "set": {
+            "renderer": "opengl"
+          }
+        }
+      ],
+      "defaults": {
+        "renderer": "vulkan"
+      }
+    },
+    {
+      "id": "scale",
+      "label": "Internal resolution",
+      "group": "Picture",
+      "help": "How sharp the 3D is drawn. 1x is the PS2's own; 2x to 8x also smooth the edges. Match screen picks what the window needs.",
+      "choices": [
+        {
+          "label": "1x (original)",
+          "set": {
+            "scale": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "scale": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "scale": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "scale": "4"
+          }
+        },
+        {
+          "label": "5x",
+          "set": {
+            "scale": "5"
+          }
+        },
+        {
+          "label": "6x",
+          "set": {
+            "scale": "6"
+          }
+        },
+        {
+          "label": "7x",
+          "set": {
+            "scale": "7"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "scale": "8"
+          }
+        },
+        {
+          "label": "Match screen",
+          "set": {
+            "scale": "auto"
+          }
+        }
+      ],
+      "defaults": {
+        "scale": "2"
+      }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Window mode",
+      "group": "Picture",
+      "help": "F11 or Alt+Enter switches while playing.",
+      "choices": [
+        {
+          "label": "Window",
+          "set": {
+            "fullscreen": "0"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "fullscreen": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "0"
+      }
+    },
+    {
+      "id": "window_size",
+      "label": "Window size",
+      "group": "Picture",
+      "when": {
+        "fullscreen": "0"
+      },
+      "help": "Auto picks a size that fits the screen.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "window_size": "auto"
+          }
+        },
+        {
+          "label": "960x720",
+          "set": {
+            "window_size": "960x720"
+          }
+        },
+        {
+          "label": "1280x960",
+          "set": {
+            "window_size": "1280x960"
+          }
+        },
+        {
+          "label": "1600x1200",
+          "set": {
+            "window_size": "1600x1200"
+          }
+        },
+        {
+          "label": "1280x720",
+          "set": {
+            "window_size": "1280x720"
+          }
+        },
+        {
+          "label": "1920x1080",
+          "set": {
+            "window_size": "1920x1080"
+          }
+        }
+      ],
+      "defaults": {
+        "window_size": "auto"
+      }
+    },
+    {
+      "id": "widescreen",
+      "label": "Widescreen",
+      "group": "Picture",
+      "help": "Widens the 3D view. The game has no widescreen mode of its own; menus and story pages keep their 4:3 shape, the in-game HUD stretches.",
+      "choices": [
+        {
+          "label": "Off (4:3)",
+          "set": {
+            "widescreen": "0"
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "widescreen": "1"
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "widescreen": "21:9"
+          }
+        },
+        {
+          "label": "32:9",
+          "set": {
+            "widescreen": "32:9"
+          }
+        }
+      ],
+      "defaults": {
+        "widescreen": "0"
+      }
+    },
+    {
+      "id": "aspect",
+      "label": "Picture shape",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Console shape (black bars)",
+          "set": {
+            "aspect": "4:3"
+          }
+        },
+        {
+          "label": "Fill the window",
+          "set": {
+            "aspect": "stretch"
+          }
+        }
+      ],
+      "defaults": {
+        "aspect": "4:3"
+      }
+    },
+    {
+      "id": "filter",
+      "label": "Picture filter",
+      "group": "Picture",
+      "help": "How the picture is scaled to the window.",
+      "choices": [
+        {
+          "label": "Smooth",
+          "set": {
+            "filter": "smooth"
+          }
+        },
+        {
+          "label": "Sharp pixels",
+          "set": {
+            "filter": "nearest"
+          }
+        },
+        {
+          "label": "Bilinear",
+          "set": {
+            "filter": "bilinear"
+          }
+        },
+        {
+          "label": "Sharp bilinear",
+          "set": {
+            "filter": "sharp"
+          }
+        },
+        {
+          "label": "FSR 1",
+          "set": {
+            "filter": "fsr"
+          }
+        }
+      ],
+      "defaults": {
+        "filter": "smooth"
+      }
+    },
+    {
+      "id": "layers_2d",
+      "label": "Menus and HUD",
+      "group": "Picture",
+      "help": "Original keeps menus, the HUD and the story pages at the PS2 resolution, without seams.",
+      "choices": [
+        {
+          "label": "Original",
+          "set": {
+            "layers_2d": "native"
+          }
+        },
+        {
+          "label": "At 3D resolution",
+          "set": {
+            "layers_2d": "scaled"
+          }
+        }
+      ],
+      "defaults": {
+        "layers_2d": "native"
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "group": "Picture",
+      "help": "Shows frames in step with a 60 or 120 Hz screen, which is smoother.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "vsync": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "vsync": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "vsync": "1"
+      }
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Game",
+      "help": "The game's sound in percent.",
+      "slider": {
+        "key": "volume",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%.0f"
+      },
+      "defaults": {
+        "volume": "100"
+      }
+    },
+    {
+      "id": "gamepad",
+      "label": "Gamepad",
+      "group": "Controls",
+      "help": "Xbox, PlayStation, Switch and other gamepads. The keyboard always works too. Escape opens the recomp's menu (it also remaps the pad).",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "gamepad": "1"
+          }
+        },
+        {
+          "label": "Off (keyboard only)",
+          "set": {
+            "gamepad": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "gamepad": "1"
+      }
+    },
+    {
+      "id": "deadzone",
+      "label": "Stick dead zone",
+      "group": "Controls",
+      "help": "How far a stick must move before the game sees it. Raise it if a resting stick steers.",
+      "choices": [
+        {
+          "label": "Default",
+          "set": {
+            "deadzone": "default"
+          }
+        },
+        {
+          "label": "5%",
+          "set": {
+            "deadzone": "5"
+          }
+        },
+        {
+          "label": "10%",
+          "set": {
+            "deadzone": "10"
+          }
+        },
+        {
+          "label": "15%",
+          "set": {
+            "deadzone": "15"
+          }
+        },
+        {
+          "label": "20%",
+          "set": {
+            "deadzone": "20"
+          }
+        },
+        {
+          "label": "30%",
+          "set": {
+            "deadzone": "30"
+          }
+        },
+        {
+          "label": "40%",
+          "set": {
+            "deadzone": "40"
+          }
+        }
+      ],
+      "defaults": {
+        "deadzone": "default"
+      }
+    },
+    {
+      "id": "rumble",
+      "label": "Vibration",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "rumble": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "rumble": "0"
+          }
+        }
+      ],
+      "defaults": {
+        "rumble": "1"
+      }
+    },
+    {
+      "id": "pad2",
+      "label": "Player 2",
+      "group": "Controls",
+      "help": "For two-player modes. With 'First gamepad', player 1 uses the keyboard.",
+      "choices": [
+        {
+          "label": "Second gamepad",
+          "set": {
+            "pad2": "gamepad2"
+          }
+        },
+        {
+          "label": "First gamepad",
+          "set": {
+            "pad2": "gamepad1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "pad2": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "pad2": "gamepad2"
+      }
+    },
+    {
+      "id": "keys",
+      "label": "Keyboard",
+      "group": "Controls",
+      "help": "Up to 2 keys per button. Escape opens the recomp's menu (it also remaps the pad); F11 and Alt+Return switch fullscreen.",
+      "bindings": {
+        "separator": ", ",
+        "max": 2,
+        "names": {
+          "Return": "enter"
+        },
+        "actions": [
+          {
+            "label": "D-pad up",
+            "key": "key_up"
+          },
+          {
+            "label": "D-pad down",
+            "key": "key_down"
+          },
+          {
+            "label": "D-pad left",
+            "key": "key_left"
+          },
+          {
+            "label": "D-pad right",
+            "key": "key_right"
+          },
+          {
+            "label": "Cross",
+            "key": "key_cross"
+          },
+          {
+            "label": "Circle",
+            "key": "key_circle"
+          },
+          {
+            "label": "Square",
+            "key": "key_square"
+          },
+          {
+            "label": "Triangle",
+            "key": "key_triangle"
+          },
+          {
+            "label": "Start",
+            "key": "key_start"
+          },
+          {
+            "label": "Select",
+            "key": "key_select"
+          },
+          {
+            "label": "L1",
+            "key": "key_l1"
+          },
+          {
+            "label": "R1",
+            "key": "key_r1"
+          },
+          {
+            "label": "L2",
+            "key": "key_l2"
+          },
+          {
+            "label": "R2",
+            "key": "key_r2"
+          },
+          {
+            "label": "L3",
+            "key": "key_l3"
+          },
+          {
+            "label": "R3",
+            "key": "key_r3"
+          },
+          {
+            "label": "Left stick up",
+            "key": "key_lstick_up"
+          },
+          {
+            "label": "Left stick down",
+            "key": "key_lstick_down"
+          },
+          {
+            "label": "Left stick left",
+            "key": "key_lstick_left"
+          },
+          {
+            "label": "Left stick right",
+            "key": "key_lstick_right"
+          },
+          {
+            "label": "Right stick up",
+            "key": "key_rstick_up"
+          },
+          {
+            "label": "Right stick down",
+            "key": "key_rstick_down"
+          },
+          {
+            "label": "Right stick left",
+            "key": "key_rstick_left"
+          },
+          {
+            "label": "Right stick right",
+            "key": "key_rstick_right"
+          }
+        ]
+      },
+      "defaults": {
+        "key_up": "up",
+        "key_down": "down",
+        "key_left": "left",
+        "key_right": "right",
+        "key_cross": "K, space",
+        "key_circle": "L",
+        "key_square": "J",
+        "key_triangle": "I",
+        "key_start": "enter",
+        "key_select": "backspace, rshift",
+        "key_l1": "Q",
+        "key_r1": "E",
+        "key_l2": "1",
+        "key_r2": "3",
+        "key_l3": "Z",
+        "key_r3": "C",
+        "key_lstick_up": "W",
+        "key_lstick_down": "S",
+        "key_lstick_left": "A",
+        "key_lstick_right": "D",
+        "key_rstick_up": "num8",
+        "key_rstick_down": "num2",
+        "key_rstick_left": "num4",
+        "key_rstick_right": "num6"
+      }
+    }
+  ],
+  "saves": [
+    "{data}/game/memcard",
+    "{data}/game/tenchu.ini"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{data}/game/memcard"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/game"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Memory card",
+      "help": "The game's saves, in the folders mc0 and mc1.",
+      "open": "saves"
+    }
+  ],
+  "exit_codes": {
+    "1": "The game could not start or stopped with an error. The log (tenchu.log in the game's folder) says why; please open an issue on the project's GitHub page with it.",
+    "3": "The game reached code that was not recompiled yet. Please open an issue on the project's GitHub page and say what you were doing.",
+    "4": "The game ran into an instruction the recompiler doesn't handle. Please open an issue on the project's GitHub page with the log.",
+    "5": "The graphics could not start. Update your graphics driver, or switch the Renderer setting to the other choice.",
+    "6": "The game's graphics thread got a command it does not know. Please open an issue on the project's GitHub page with the log.",
+    "7": "Your disc image is missing, or it is not Tenchu: Fatal Shadows (USA, SLUS-21129). Pick your copy again on the game's page.",
+    "8": "The game is already running. Close that one first."
+  },
+  "looks": {
+    "allowed": false,
+    "reason": "The game is started by the project's own program, so the filters can't reach it. Use the game's own Smooth filter and internal resolution."
+  }
+}
