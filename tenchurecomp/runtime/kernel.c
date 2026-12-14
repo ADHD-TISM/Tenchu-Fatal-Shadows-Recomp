@@ -618,5 +618,7 @@ u32 cop0_read(int r) {
 void cop0_write(int r, u32 v) { ee.cop0[r] = v; }
 void ee_ei(void) { ee.intr_enabled = 1; if (pending_intc | pending_dmac) ee.next_event = 0; }
 void ee_di(void) { ee.intr_enabled = 0; }
-void ee_eret(void) { LOG("ee: eret executed\n"); }
+/* Tenchu runs eret in its own handlers (fn 118xxx, 2acxxx) every few frames; the generated code returns after
+   it, which is what the handler's caller wants here. Logged 3 times only: a line per eret filled the log. */
+void ee_eret(void) { static int n; if (n < 3) { n++; LOG("ee: eret executed (ra %08x)%s\n", GW(31), n == 3 ? ", not logged again" : ""); } }
 int ee_bc0(void) { return 1; }

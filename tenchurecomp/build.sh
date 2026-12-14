@@ -17,7 +17,7 @@ export -f compile 2>/dev/null || true
 export CC CFLAGS
 ls gen/*.c gen_iop/*.c gen_vu/*.c runtime/*.c | xargs -P ${JOBS:-16} -I{} sh -c '
   src={}; obj=build/obj/$(echo "$src" | tr "/" "_" | sed "s/\.c$/.o/")
-  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ runtime/ee.h -nt "$obj" ] || [ runtime/rt.h -nt "$obj" ] || [ runtime/iop.h -nt "$obj" ] || { case "$src" in runtime/*) [ runtime/config.h -nt "$obj" ] || [ runtime/gs.h -nt "$obj" ];; *) false;; esac; } || { [ "$src" = runtime/vu.c ] && [ -f gen_vu/vu1_rec.h ] && [ gen_vu/vu1_rec.h -nt "$obj" ]; } || { case "$src" in runtime/vu.c|gen_vu/*) [ runtime/vu_core.h -nt "$obj" ];; *) false;; esac; }; then
+  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ runtime/ee.h -nt "$obj" ] || [ runtime/rt.h -nt "$obj" ] || [ runtime/iop.h -nt "$obj" ] || { case "$src" in runtime/*) [ runtime/config.h -nt "$obj" ] || [ runtime/gs.h -nt "$obj" ];; *) false;; esac; } || { [ "$src" = runtime/vu.c ] && [ -f gen_vu/vu1_rec.h ] && [ gen_vu/vu1_rec.h -nt "$obj" ]; } || { case "$src" in runtime/vu.c|gen_vu/*) [ runtime/vu_core.h -nt "$obj" ];; *) false;; esac; } || { [ "$src" = runtime/gs_vk.c ] && [ runtime/gs_vk_spv.h -nt "$obj" ]; }; then
     $CC $CFLAGS -c "$src" -o "$obj" || exit 255
   fi'
 # link the objects of the current sources only: a regen that makes fewer gen/ or

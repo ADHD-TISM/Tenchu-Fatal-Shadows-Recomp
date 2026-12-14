@@ -254,6 +254,22 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
 - To publish: the user pushes the commits and tag v0.1.0; then `PY_EMBED_DIR=<embeddable
   Python> sh launcher/release.sh v0.1.0` and attach the zip to the GitHub release.
 
+## High scales starved the sound (fixed 2026-12-14)
+
+- Hand test through RecompLauncher: 8x and Match screen (7x on 3440x1440) gave underruns every
+  8-10 frames. Cause: depth_to_colour (the depth fog) read the whole depth buffer back to the CPU
+  every frame, converted it there and uploaded it: S^2 work, and the game thread waited for it.
+- Now the resolve shader does it (mode 2 in wfs_src and shaders/gs_resolve.frag: u_tex is the
+  depth texture, the flags ride in u_wrap: 4 swap, 8 aem, 16 fba, ta0 << 8, ta1 << 16; W from
+  the mask). GS_Z2A_CPU=1 keeps the old path (and Z2A_DUMP).
+- Checked: GPU = CPU byte for byte on OpenGL 2x, Vulkan 2x and 8x (route frames 9350-9450).
+  Real time, Vulkan 8x, route to 9600: GPU 0 underruns, 3 frames over 17 ms, EE 2.5 ms per frame;
+  CPU 418 underruns, 37 ms per frame.
+- build.sh: gs_vk.c is rebuilt when gs_vk_spv.h changes (a stale object kept the old SPIR-V size,
+  and Vulkan refused the shaders: "vk: draw shaders rejected").
+- ee_eret logs 3 times only (Tenchu's handlers run eret every few frames: 2311 log lines in a
+  short session).
+
 ## Next
 
 - Hand test (the user): window, pad, sound, widescreen.

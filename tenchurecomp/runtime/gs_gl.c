@@ -1027,11 +1027,26 @@ static const char *sfs_src =   /* Sharp bilinear, as shaders/sharp.frag */
 static const char *wfs_src =
     "#version 330 core\n"
     "uniform sampler2D u_tex, u_old; uniform int u_wrap; uniform uvec4 u_mask; in vec2 v_uv; out vec4 o;\n"
+    "uvec4 z2a(float dz, int f, uvec4 m) {\n"   /* Tenchu's depth fog (depth_to_colour): u_tex is the depth buffer */
+    "  float zf = dz * 4294967296.0;\n"
+    "  uint z = dz <= 0.0 ? 0u : dz >= 1.0 ? 0xffffffffu : zf < 8388608.0 ? uint(zf + 0.5) : uint(zf);\n"
+    "  uint W = ~(m.r | (m.g << 8) | (m.b << 16) | (m.a << 24)), w16 = (W >> 16) | (W & 0xffffu), r = 0u;\n"
+    "  uint ta0 = uint(f >> 8) & 255u, ta1 = uint(f >> 16) & 255u;\n"
+    "  for (int hf = 0; hf < 2; hf++) {\n"
+    "    uint h = (z >> uint(16 * ((f & 4) != 0 ? hf ^ 1 : hf))) & 0xffffu;\n"
+    "    uint a8 = ((f & 8) != 0 && (h & 0x7fffu) == 0u) ? 0u : (h & 0x8000u) != 0u ? ta1 : ta0;\n"
+    "    if ((f & 16) != 0) a8 |= 0x80u;\n"
+    "    r |= (((h & 0x7fffu) | ((a8 & 0x80u) != 0u ? 0x8000u : 0u)) & w16) << uint(16 * hf);\n"
+    "  }\n"
+    "  r &= W;\n"
+    "  return uvec4(r & 255u, (r >> 8) & 255u, (r >> 16) & 255u, r >> 24);\n"
+    "}\n"
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
     "  vec4 v = floor(texelFetch(u_tex, p, 0) * 255.0 + 0.5);\n"
     "  v = u_wrap == 1 ? mod(v, 256.0) : clamp(v, 0.0, 255.0);\n"
-    "  uvec4 n = uvec4(v), d = uvec4(floor(texelFetch(u_old, p, 0) * 255.0 + 0.5));\n"
+    "  uvec4 n = (u_wrap & 3) == 2 ? z2a(texelFetch(u_tex, p, 0).r, u_wrap, u_mask) : uvec4(v);\n"
+    "  uvec4 d = uvec4(floor(texelFetch(u_old, p, 0) * 255.0 + 0.5));\n"
     "  o = vec4((n & ~u_mask) | (d & u_mask)) / 255.0;\n"
     "}\n";
 /* rect = scissor in target pixels (scaled): x, y, w, h */
@@ -1141,6 +1156,28 @@ static int depth_to_colour(const gs_draw_state *st, const gs_vertex *vb, u32 n) 
     if (nlog++ < 3) LOG("gs: depth->colour pass at frame %llu: fb %x rows %u-%u, z %x, du %d, FBMSK %08x -> bits %08x, TEXA %x/%x aem %u fba %u, ZBUF psm %x\n",
                         (unsigned long long)g_frame, st->fbp, r0, r1, st->tbp, idu, st->fbmsk, W, st->ta0, st->ta1, st->aem, st->fba, st->zpsm);
     int iw = (int)(tc->w * S), ih = (int)((r1 - r0) * S), iy = (int)(r0 * S);
+    int tw = iw, th = TH * S;
+    u32 keep = ~W;
+    u32 m4[4] = { keep & 0xff, (keep >> 8) & 0xff, (keep >> 16) & 0xff, keep >> 24 };
+    int sc[4] = { 0, iy, iw, ih }, cm[4] = { 1, 1, 1, 1 };
+    /* On the GPU: the resolve shader reads the depth buffer itself (mode 2, wfs_src z2a / gs_resolve.frag).
+       The CPU path below read the whole depth buffer back every frame and waited for it: 16x the work at 8x
+       as at 2x, and sound underruns at 7x-8x (hand test, 2026-12-14). GS_Z2A_CPU=1: the CPU path (and Z2A_DUMP). */
+    static int cpu = -1; if (cpu < 0) { const char *e = getenv("GS_Z2A_CPU"); cpu = e && *e == '1'; }
+    if (!cpu) {
+        if (!z2a_old || tw > z2a_w || th > z2a_h) {
+            if (z2a_src) dev_tex_free(z2a_src);
+            if (z2a_old) dev_tex_free(z2a_old);
+            z2a_w = tw > z2a_w ? tw : z2a_w; z2a_h = th > z2a_h ? th : z2a_h;
+            z2a_src = 0; z2a_old = dev_tex_new(z2a_w, z2a_h, DF_RGBA8);
+        }
+        int flags = 2 | (swap ? 4 : 0) | (st->aem ? 8 : 0) | (st->fba ? 16 : 0) | (int)(st->ta0 & 255) << 8 | (int)(st->ta1 & 255) << 16;
+        dev_copy_rect(tc->tex, 0, iy, z2a_old, 0, iy, iw, ih);
+        dev_resolve(tc->tex, iw, th, sc, cm, ztex, z2a_old, flags, m4);
+        tc->dirty = 1; tc->clean = 0;
+        n_z2a++;
+        return 1;
+    }
     float *d = malloc((size_t)iw * ih * sizeof(float)); u32 *pix = malloc((size_t)iw * ih * 4);
     if (!d || !pix) { free(d); free(pix); return 0; }
     dev_read_depth(tc->tex, ztex, 0, iy, iw, ih, d);
@@ -1166,17 +1203,14 @@ static int depth_to_colour(const gs_draw_state *st, const gs_vertex *vb, u32 n) 
             if (f) { fprintf(f, "P5\n%d %d\n255\n", iw, ih); for (int k = 0; k < iw * ih; k++) fputc((int)(pix[k] >> 24) * 2 > 255 ? 255 : (int)(pix[k] >> 24) * 2, f); fclose(f); }
         }
     }
-    int tw = iw, th = TH * S;
     if (!z2a_src || tw > z2a_w || th > z2a_h) {
-        if (z2a_src) { dev_tex_free(z2a_src); dev_tex_free(z2a_old); }
+        if (z2a_src) dev_tex_free(z2a_src);
+        if (z2a_old) dev_tex_free(z2a_old);
         z2a_w = tw > z2a_w ? tw : z2a_w; z2a_h = th > z2a_h ? th : z2a_h;
         z2a_src = dev_tex_new(z2a_w, z2a_h, DF_RGBA8); z2a_old = dev_tex_new(z2a_w, z2a_h, DF_RGBA8);
     }
     dev_tex_upload(z2a_src, 0, iy, iw, ih, pix);
     dev_copy_rect(tc->tex, 0, iy, z2a_old, 0, iy, iw, ih);
-    int sc[4] = { 0, iy, iw, ih }, cm[4] = { 1, 1, 1, 1 };
-    u32 keep = ~W;
-    u32 m4[4] = { keep & 0xff, (keep >> 8) & 0xff, (keep >> 16) & 0xff, keep >> 24 };
     dev_resolve(tc->tex, iw, th, sc, cm, z2a_src, z2a_old, 0, m4);
     tc->dirty = 1; tc->clean = 0;
     free(d); free(pix);
