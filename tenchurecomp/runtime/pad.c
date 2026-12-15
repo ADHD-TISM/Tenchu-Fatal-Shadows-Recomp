@@ -557,6 +557,46 @@ static void autopilot(pad_in *p) {
     *p = out;
 }
 
+/* AP_RECORD=<path prefix> (hand play, read once; give a full path: the game changes into its disc folder):
+   while player 1's character is in a level (found within 30 frames), every frame writes "frame x y z heading health buttons lx ly"
+   to <prefix>-<date>-<time>.txt (one file per game start, opened in the first level; each new character block,
+   a retry or another level, starts with a "# block" line), so a hand-played route can be followed later
+   (NOTES "Autopilot"). Buttons are the PS2 pad bits as the game gets them (B_ values), sticks 0..255. */
+static void ap_record(const pad_in *p) {
+    static int on = -1; static FILE *f; static u64 last_scan, done_frame = ~0ull; static u32 block;
+    static char prefix[512];
+    if (on < 0) {
+        const char *e = getenv("AP_RECORD");
+        on = e && *e && strlen(e) < sizeof prefix - 40;
+        if (on) strcpy(prefix, e);
+    }
+    if (!on || done_frame == g_frame) return;
+    done_frame = g_frame;
+    /* a scan when the character's block stops matching, or every 30 frames while there is none (menus) */
+    if ((ap_rin && !ap_isobj(ap_rin, AP_RIN_T)) || (!ap_rin && g_frame - last_scan >= 30)) { ap_scan(); last_scan = g_frame; }
+    if (!ap_rin) return;
+    u32 r = ap_rin;
+    float x = ap_f(r + 0x70), y = ap_f(r + 0x74), z = ap_f(r + 0x78);
+    if (!ap_ok(x) || !ap_ok(y) || !ap_ok(z)) return;
+    if (!f) {
+        SYSTEMTIME t; GetLocalTime(&t);
+        char nm[600];
+        snprintf(nm, sizeof nm, "%s-%04d%02d%02d-%02d%02d%02d.txt", prefix, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        f = fopen(nm, "w");
+        if (!f) { LOG("record: cannot write %s; recording off\n", nm); on = 0; return; }
+        fprintf(f, "# tenchu route v1: frame x y z heading health buttons lx ly\n");
+        LOG("record: player 1 route to %s from frame %llu\n", nm, (unsigned long long)g_frame);
+    }
+    if (r != block) {   /* a new level, a retry: the follow mode splits attempts here */
+        block = r;
+        fprintf(f, "# block %08x frame %llu\n", r, (unsigned long long)g_frame);
+        LOG("record: character block %08x from frame %llu\n", r, (unsigned long long)g_frame);
+    }
+    fprintf(f, "%llu %.1f %.1f %.1f %.3f %.1f %04x %u %u\n", (unsigned long long)g_frame, x, y, z,
+            ap_f(r + 0x64), ap_f(r + 0xa0), p->buttons, p->lx, p->ly);
+    fflush(f);   /* every line: a crash or a forced end loses nothing (60 small writes a second) */
+}
+
 /* one player's input; returns whether that player's pad is plugged in */
 static int read_host(int port, pad_in *p) {
     p->buttons = 0; p->lx = p->ly = p->rx = p->ry = 0x80; memset(p->press, 0, sizeof p->press);
@@ -594,6 +634,7 @@ static int read_host(int port, pad_in *p) {
     p->buttons |= (u16)intro_press();
     if (autopilot_on < 0) { const char *e = getenv("AUTOPILOT"); autopilot_on = e && nscripts[0] > 0 ? atoi(e) : 0; }
     if (autopilot_on) autopilot(p);
+    ap_record(p);
     return 1;
 }
 

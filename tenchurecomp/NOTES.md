@@ -328,6 +328,18 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
   Circle, Triangle, L1, L2, R2, D-pad Up tapped or held showed no hook) or a route the owner knows.
 - Limits: one map only (the grid and its walls are set once per run: a run into mission 2 needs a reset); Rin
   is the first block with her update function (a stale block after a mission retry is not checked).
+- The player in mission 1 is Ayame, not Rin (the code's "Rin" names): chapter 1 is Ayame's; Rin is its boss
+  (the 0x00296500 block). Owner's guide (GameFAQs, Son_Kain): from the west yard jump across the water to the
+  southwest, climb the wall, run east along its top to an archway; later "grapple upwards" (Triangle: the view
+  tilts up and the hook flies by itself ~55 frames later). Walking into the hut at the heart of the village
+  starts the boss fight (to ~25 health), which ends the mission. Hook tries at the walls Ayame reaches (79 in one
+  run) never lifted her, so the route is to be recorded by hand.
+- Recorder: `AP_RECORD=<full path prefix>` (pad.c `ap_record`, any run, read once) writes every frame in a level
+  (from within 30 frames of the character appearing) "frame x y z heading health buttons lx ly" to
+  `<prefix>-<date>-<time>.txt`: one file per game start, opened in the first level; a retry or another level
+  starts with a "# block <address> frame <n>" line. Each line is flushed.
+  `work\Record mission 1 route.cmd` starts the game as the Play Tenchu shortcut does with recording to
+  `work\routes\m1-*.txt`. A follow mode for the autopilot is next.
 - `EE_DUMP_AT=<frame>,<frame>,...` (main.c, debug; frames in ascending order) writes EE RAM to ee_<frame>.bin
   in the game folder.
 
