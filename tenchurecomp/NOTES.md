@@ -285,6 +285,21 @@ Start), `%USERPROFILE%` in the log (log.c), pause on pad unplug, F12 screenshot 
 - `--log-frames` is level 2 now (every timing line and the presents); `log_level = verbose` caps timing lines at 8 a
   second.
 
+## Scripted mission 1 (2026-12-15)
+
+`sh tools/route_run.sh <name> <frames> "<suffix>"` runs the route to mission 1 and then the suffix, headless, with
+screenshots, a contact sheet and a report (warnings, underruns, slow frames) in `work/<name>/game`.
+
+- Objective (briefing): "Go to the heart of the village. A new enemy awaits. Strike at them from the shadows."
+- The fixed frame scripts tried did not finish it. Running forward from the start (`8300:lup,10300:-`) leaves the
+  house and crosses the lantern courtyard (~frame 8540); a guard sees Rin, they fight, and her health falls from
+  100 to 10 by ~10300 (run ended there). Crouched (`r1+lup`) she presses against the first wall and stays there. Guards move and react, so
+  stealth kills need input that reads where they are: a memory-reading autopilot (as WRC's), or a save made by
+  hand near the end. Rin's position was not found in EE RAM yet (five dumps on route_walk2: no clean candidate).
+- Found on the way: no warnings and no untranslated code in the logs; the play route's 49 screenshots are
+  byte-identical with `GS_THREAD=0` and the default. `--turbo` runs open no sound output, so their underrun count
+  says nothing: use `REALTIME=1`.
+
 ## Next
 
 - Hand test (the user): window, pad, sound, widescreen.
