@@ -37,10 +37,10 @@ volatile int g_menu_visible;       /* gs_gl.c: draw the overlay */
 static volatile int open_request;
 
 /* ---- items ---------------------------------------------------------------------- */
-enum { IT_RESUME, IT_HDR_DISPLAY, IT_WIDE, IT_ASPECT, IT_FILTER, IT_FULL, IT_VSYNC, IT_SCALE, IT_2D, IT_SKIP,
+enum { IT_RESUME, IT_HDR_DISPLAY, IT_WIDE, IT_ASPECT, IT_FILTER, IT_FULL, IT_VSYNC, IT_SCALE, IT_MONITOR, IT_2D, IT_SKIP,
        IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD2, IT_REMAP, IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_EXIT, IT_N };
 static const char *const label[IT_N] = {
-    "Resume", "Display", "Widescreen", "Picture shape", "Filter", "Fullscreen", "Vsync", "3D resolution", "Menus and HUD", "Skip intro movie",
+    "Resume", "Display", "Widescreen", "Picture shape", "Filter", "Fullscreen", "Vsync", "3D resolution", "Monitor", "Menus and HUD", "Skip intro movie",
     "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 2 pad", "Remap controller", "Open log folder", "Copy log", "About", "Exit game",
 };
 
@@ -144,7 +144,22 @@ static const char *const ini_key[IT_N] = {
     [IT_WIDE] = "widescreen", [IT_ASPECT] = "aspect", [IT_FILTER] = "filter", [IT_FULL] = "fullscreen",
     [IT_VSYNC] = "vsync", [IT_SCALE] = "scale", [IT_2D] = "layers_2d", [IT_VOLUME] = "volume", [IT_PAD] = "gamepad",
     [IT_RUMBLE] = "rumble", [IT_DEADZONE] = "deadzone", [IT_PAD2] = "pad2", [IT_SKIP] = "skip_intro",
+    [IT_MONITOR] = "monitor",
 };
+/* Monitor row (gs_gl.c: the monitors found at start-up; config.c monitor_choose; from Mat Hoffman 2): Auto,
+   Primary, then each monitor by its own name; the window moves there at the next start */
+int gsgl_monitor_count(void); const char *gsgl_monitor_name(int i);
+static char monitor_start[64]; static int monitor_start_set;   /* tenchu.ini monitor when the game started */
+static const char *row_label(int i) {
+    if (i == IT_MONITOR && monitor_start_set && strcmp(monitor_start, g_cfg.monitor)) return "Monitor (next start)";
+    return label[i];
+}
+static int monitor_index(void) {   /* 0 Auto, 1 Primary, 2 + n a monitor by its full name; -1 other text */
+    if (!g_cfg.monitor[0]) return 0;
+    if (!_stricmp(g_cfg.monitor, "primary")) return 1;
+    for (int k = 0; k < gsgl_monitor_count(); k++) if (!strcmp(g_cfg.monitor, gsgl_monitor_name(k))) return 2 + k;
+    return -1;
+}
 
 static int sel = IT_RESUME, exit_armed, dirty[IT_N];
 
@@ -156,6 +171,14 @@ static void value_text(int i, char *out, size_t n) {
     case IT_ASPECT: snprintf(out, n, "%s", g_cfg.stretch ? "Stretch to window" : "Keep shape"); break;
     case IT_FILTER: snprintf(out, n, "%s", ((const char *[]){ "Smooth", "Sharp pixels", "Bilinear", "Sharp bilinear", "FSR 1" })[g_cfg.filter]); break;
     case IT_FULL: snprintf(out, n, "%s", gsgl_is_fullscreen() ? "On" : "Off"); break;
+    case IT_MONITOR: { int m = monitor_index();
+        const char *s = m == 0 ? "Auto" : m == 1 ? "Primary" : g_cfg.monitor;   /* -1: the text in tenchu.ini */
+        size_t len = strlen(s);
+        if (len <= 17) { snprintf(out, n, "%s", s); break; }               /* the value column holds about 17 */
+        const char *hash = m >= 2 ? strrchr(s, '#') : NULL;                /* "Name#2": the #2 stays visible */
+        size_t keep = hash && strlen(hash) <= 3 ? 14 - strlen(hash) : 14;
+        while (keep > 0 && ((unsigned char)s[keep] & 0xc0) == 0x80) keep--;   /* not inside a UTF-8 character */
+        snprintf(out, n, "%.*s...%s", (int)keep, s, hash && strlen(hash) <= 3 ? hash : ""); break; }
     case IT_VSYNC: snprintf(out, n, "%s", g_cfg.vsync ? "On" : "Off"); break;
     case IT_SCALE:
         if (gsgl_scale_match()) snprintf(out, n, "Match screen (%dx)", gsgl_scale());
@@ -180,6 +203,7 @@ static void ini_value(int i, char *out, size_t n) {
     case IT_ASPECT: snprintf(out, n, "%s", g_cfg.stretch ? "stretch" : "4:3"); break;
     case IT_FILTER: snprintf(out, n, "%s", ((const char *[]){ "smooth", "nearest", "bilinear", "sharp", "fsr" })[g_cfg.filter]); break;
     case IT_FULL: snprintf(out, n, "%d", gsgl_is_fullscreen()); break;
+    case IT_MONITOR: snprintf(out, n, "%s", g_cfg.monitor[0] ? g_cfg.monitor : "auto"); break;
     case IT_SCALE: if (gsgl_scale_match()) snprintf(out, n, "auto"); else snprintf(out, n, "%d", gsgl_scale()); break;
     case IT_2D: snprintf(out, n, "%s", g_cfg.scaled_2d ? "scaled" : "native"); break;
     case IT_VOLUME: snprintf(out, n, "%d", g_spu_volume); break;
@@ -200,6 +224,14 @@ static void change(int i, int dir) {
     case IT_FILTER: g_cfg.filter = (g_cfg.filter + (dir > 0 ? 1 : FILTER_COUNT - 1)) % FILTER_COUNT; break;
     case IT_FULL: gsgl_set_fullscreen(!gsgl_is_fullscreen()); break;
     case IT_VSYNC: g_cfg.vsync = !g_cfg.vsync; gsgl_recheck_vsync(); break;
+    case IT_MONITOR: {   /* Auto, Primary, each monitor; text tenchu.ini had that names none of them starts at Auto */
+        int count = 2 + gsgl_monitor_count(), m = monitor_index();
+        m = m < 0 ? (dir > 0 ? 0 : count - 1) : (m + dir + count) % count;
+        if (m == 0) g_cfg.monitor[0] = 0;
+        else if (m == 1) snprintf(g_cfg.monitor, sizeof g_cfg.monitor, "primary");
+        else snprintf(g_cfg.monitor, sizeof g_cfg.monitor, "%s", gsgl_monitor_name(m - 2));
+        break;
+    }
     case IT_SCALE: {   /* 1..the device's largest (8), then match screen */
         int max = gsgl_scale_max(), s = (gsgl_scale_match() ? max + 1 : gsgl_scale()) + dir;
         if (s < 1) s = max + 1;
@@ -244,13 +276,13 @@ static void remap_text(int i, char *out, size_t n) {
 }
 
 /* rows / values copied under the lock: the renderer may run on the GS stage */
-typedef struct { int sel, page, sel2, capture; char val[IT_N][48]; char rm[RM_N][48]; } snap_t;
+typedef struct { int sel, page, sel2, capture; char val[IT_N][48]; char lab[IT_N][32]; char rm[RM_N][48]; } snap_t;
 static snap_t snap;
 static void snapshot(void) {
     static snap_t s;
     memset(&s, 0, sizeof s);                 /* zeroed past each string: compared whole below */
     s.sel = sel; s.page = page; s.sel2 = sel2; s.capture = capture;
-    for (int i = 0; i < IT_N; i++) value_text(i, s.val[i], sizeof s.val[i]);
+    for (int i = 0; i < IT_N; i++) { value_text(i, s.val[i], sizeof s.val[i]); snprintf(s.lab[i], sizeof s.lab[i], "%s", row_label(i)); }
     for (int i = 0; i < RM_N; i++) remap_text(i, s.rm[i], sizeof s.rm[i]);
     AcquireSRWLockExclusive(&lock);
     int same = !memcmp(&snap, &s, sizeof s);
@@ -362,13 +394,13 @@ void menu_render(u32 *pix) {
         SelectObject(mdc, f_norm);
         SetTextColor(mdc, i == IT_EXIT ? RGB(255, 140, 130) : RGB(235, 235, 235));
         RECT lr = { 48, y, w / 2 + 40, y + ROW - 4 };
-        DrawTextA(mdc, label[i], -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextA(mdc, sn.lab[i], -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         SetTextColor(mdc, RGB(255, 255, 255));
         RECT vr = { w / 2 - 20, y, w - 48, y + ROW - 4 };
         if (val[i][0]) {
             char v[64];
             if (i != s || i == IT_EXIT || i == IT_COPYLOG) snprintf(v, sizeof v, "%s", val[i]);   /* actions: no <  > */ else snprintf(v, sizeof v, "<  %s  >", val[i]);
-            DrawTextA(mdc, v, -1, &vr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextA(mdc, v, -1, &vr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);   /* a name with & */
         }
     }
     SelectObject(mdc, f_small); SetTextColor(mdc, RGB(150, 155, 165));
@@ -461,7 +493,7 @@ static void move(int d) {
 /* write the settings changed since the menu opened into wrc.ini (on close,
    on Exit game and when the window is closed with the menu open) */
 int menu_save_pending(void) {
-    const char *keys[IT_N + CFG_NKEYS], *vals[IT_N + CFG_NKEYS]; char buf[IT_N + CFG_NKEYS][40]; int nk = 0;
+    const char *keys[IT_N + CFG_NKEYS], *vals[IT_N + CFG_NKEYS]; char buf[IT_N + CFG_NKEYS][72]; int nk = 0;   /* a monitor name: 63 + "#n" */
     for (int i = 0; i < IT_N; i++) {
         if (!dirty[i] || !ini_key[i]) continue;
         ini_value(i, buf[nk], sizeof buf[nk]);
@@ -524,6 +556,9 @@ static void run_menu(void) {
     pad_rumble_stop();
     sel = IT_RESUME; exit_armed = 0; copylog_state = 0; nkeys = 0; page = 0; capture = 0;
     memset(arrow_fresh, 0, sizeof arrow_fresh); rep_armed = 0;
+    if (!monitor_start_set) {      /* the monitor setting the window was placed by (only the menu changes it) */
+        snprintf(monitor_start, sizeof monitor_start, "%s", g_cfg.monitor); monitor_start_set = 1;
+    }
     DWORD quiet_until = unplug_open ? GetTickCount() + 300 : 0; unplug_open = 0;
     /* dirty marks are kept: a save that failed at the last close is tried again (Codex) */
     snapshot();                             /* the panel is ready before it shows */

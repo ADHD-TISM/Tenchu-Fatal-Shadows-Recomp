@@ -72,6 +72,15 @@ failed download), only Xbox-style (XInput) pads work.
 
 If a pad acts wrong when launched from Steam, turn off Steam Input for the game.
 
+## Monitor
+
+The window opens on the monitor set in the Esc menu ("Monitor": Auto,
+Primary, or a monitor by its name) or in `tenchu.ini` (`monitor = auto`,
+`primary`, or part of the monitor's name, such as `monitor = AW3418`). Auto
+picks a 3440x1440 monitor, else a second monitor, else the primary one. A
+monitor that is not connected falls back to the primary one. The change
+applies at the next start.
+
 ## Screenshots
 
 F12 saves the picture at window resolution into the `screenshots` folder in

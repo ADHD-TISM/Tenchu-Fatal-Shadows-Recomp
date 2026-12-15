@@ -40,6 +40,7 @@ typedef struct {
     int intro_seen;         /* the settings file says the intro movie has played once (pad.c writes it) */
     int widescreen;         /* WS_*: wider 3D view (camera hooks in main.c) and a picture of that shape */
     int stretch;            /* 1 = fill the window instead of 4:3 */
+    char monitor[64];       /* tenchu.ini monitor: "" = auto (the old rule), "primary", or part of a monitor's name */
     int filter;             /* FILTER_*: how the picture is scaled to the window */
     int scaled_2d;          /* layers_2d = scaled: menus, HUD and movies at the 3D resolution too (default: 1x) */
     int log_verbose;        /* tenchu.ini log_level: 0 normal, 1 verbose (memory card, pads, frame timing; main.c) */
@@ -55,6 +56,10 @@ typedef struct {
 } bmx2_cfg;
 
 extern bmx2_cfg g_cfg;
+/* monitors (config.c; gs_gl.c lists them at start-up) */
+int monitor_choose(int n, const char *const *names, const int *primary, const int *wide3440, const char *want, int *how);
+void monitor_cut_name(char *s);
+void monitor_key(int n, const char *const *names, int i, char *out, size_t sz);
 void config_load(const char *path);
 /* write these keys into the settings file (config.c); 1 = written */
 int config_save(const char *const *keys, const char *const *vals, int nkeys);
