@@ -16,6 +16,8 @@
 #include "rt.h"
 #include "config.h"
 #include "gs_vk_spv.h"
+extern volatile LONG g_shot_request;
+void screenshot_save(uint32_t *pix, int w, int h, int bgra, int flip);
 
 #define X(n) PFN_##n n;
 VK_FUNCS(X)
@@ -213,6 +215,7 @@ static void destroy_swapchain(void) {
     for (uint32_t i = 0; i < 16; i++) if (rel_sem[i]) { if (n_old_sem < 256) old_sem[n_old_sem++] = rel_sem[i]; rel_sem[i] = VK_NULL_HANDLE; }
     vkDestroySwapchainKHR(vkc.dev, swap, NULL); swap = 0; nimg = 0;
 }
+static int shot_ok;
 static int make_swapchain(int cw, int ch) {
     destroy_swapchain();
     VkSurfaceCapabilitiesKHR caps;
@@ -227,8 +230,9 @@ static int make_swapchain(int cw, int ch) {
     uint32_t n = caps.minImageCount + 1; if (caps.maxImageCount && n > caps.maxImageCount) n = caps.maxImageCount;
     VkSwapchainCreateInfoKHR si = { .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = surf, .minImageCount = n, .imageFormat = sfmt,
         .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, .imageExtent = e, .imageArrayLayers = 1,
-        .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT), .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .preTransform = caps.currentTransform, .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = mode, .clipped = VK_TRUE };
+    shot_ok = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;   /* the screenshot key copies the image */
     VkResult r = vkCreateSwapchainKHR(vkc.dev, &si, NULL, &swap);
     if (r != VK_SUCCESS) { LOG("vk: cannot make a swapchain (%d)\n", (int)r); swap = 0; return 0; }
     nimg = 16; vkGetSwapchainImagesKHR(vkc.dev, swap, &nimg, simg);
@@ -1296,6 +1300,21 @@ void vkd_present(dtex src, float u0, float v0, float u1, float v1, int cw, int c
         else
             vk_image_barrier(c, simg[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+        /* the screenshot key: copy this image out before it is shown */
+        VkBuffer shot_b = VK_NULL_HANDLE; VkDeviceMemory shot_m = VK_NULL_HANDLE; void *shot_map = NULL;
+        if (rep == 0 && !menu && InterlockedExchange(&g_shot_request, 0)) {   /* never with our menu drawn in */
+            if (shot_ok && vk_make_buffer((size_t)sext.width * sext.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &shot_b, &shot_m, &shot_map) && shot_map) {
+                /* after every earlier write to the image (the blit or draw, then the layout change above) */
+                vk_image_barrier(c, simg[idx], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT,
+                                 VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+                VkBufferImageCopy bc = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { sext.width, sext.height, 1 } };
+                vkCmdCopyImageToBuffer(c, simg[idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shot_b, 1, &bc);
+                VkMemoryBarrier host = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
+                vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0, NULL);
+                vk_image_barrier(c, simg[idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_READ_BIT, 0,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+            } else { if (shot_b) vk_free_buffer(&shot_b, &shot_m, &shot_map); shot_b = VK_NULL_HANDLE; LOG("screenshot: this device cannot copy the window's picture\n"); }
+        }
         int aslot = cs;
         submit(acq, rel_sem[idx]);
         if (!last_submit_ok) {   /* rel_sem will not be signalled: no present; the acquire semaphore stays signalled: a new one */
@@ -1303,7 +1322,15 @@ void vkd_present(dtex src, float u0, float v0, float u1, float v1, int cw, int c
             vkDestroySemaphore(vkc.dev, acq_slot[aslot], NULL);
             VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
             vkCreateSemaphore(vkc.dev, &sci, NULL, &acq_slot[aslot]);
+            if (shot_b) vk_free_buffer(&shot_b, &shot_m, &shot_map);
             sc_broken = 1; return;
+        }
+        if (shot_b) {
+            vkDeviceWaitIdle(vkc.dev);   /* once per screenshot */
+            u32 *pix = malloc((size_t)sext.width * sext.height * 4);
+            if (pix) memcpy(pix, shot_map, (size_t)sext.width * sext.height * 4);
+            screenshot_save(pix, (int)sext.width, (int)sext.height, sfmt == VK_FORMAT_B8G8R8A8_UNORM, 0);
+            vk_free_buffer(&shot_b, &shot_m, &shot_map);
         }
         VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &rel_sem[idx],
                                 .swapchainCount = 1, .pSwapchains = &swap, .pImageIndices = &idx };

@@ -72,6 +72,12 @@ failed download), only Xbox-style (XInput) pads work.
 
 If a pad acts wrong when launched from Steam, turn off Steam Input for the game.
 
+## Screenshots
+
+F12 saves the picture at window resolution into the `screenshots` folder in
+the game folder. It does nothing while the Esc menu is open. Steam's overlay
+uses F12 for its own screenshots too.
+
 ## Logs and bug reports
 
 The game writes `tenchu.log` in its folder and keeps the last 10. In the Esc
