@@ -93,7 +93,8 @@ Fixed:
   vblank, making VIF1 wait at pulses after the chain was used up, holding every chain
   kicked while VIF1 is idle (boot screens went black).
 - **Poll skip** for idle CHCR of channels 8/9 (SPR): the level lost 13 s.
-- **VU1**: 7 programs recompiled (gen_vu/*.pcs; record with VU_RECORD over the route,
+- **VU1**: 8 programs recompiled (the 8th, a416a43465acffeb, starts in the courtyard fight of mission 1;
+  recorded 2026-12-15) (gen_vu/*.pcs; record with VU_RECORD over the route,
   then `python -I tools/recomp_vu.py gen_vu/vu1_rec.h gen_vu/vu1_*.bin`). VU_CHECK clean.
   Level ~90 fps turbo; GS stage is the busy one (~10 MB GIF data a frame).
 
@@ -241,7 +242,7 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
   `python -I launcher/mkmanifest.py` writes `recomplauncher.json` from it.
 - New in ps2launcher.py: an IOP module named `elf:<NAME>.IRX` is cut out of the ELF with
   tools/irxextract.py (Tenchu has no .IRX files on the disc).
-- `vu_recipe.json` (tools/mkvurecipe.py): all 7 VU1 snapshots are rebuilt from SLUS_211.29.
+- `vu_recipe.json` (tools/mkvurecipe.py): all 8 VU1 snapshots are rebuilt from SLUS_211.29.
 - WRC's intro skip (pad.c skip_intro) watched WRC's movie sectors in iop.c: removed there, so
   it can never press X in Tenchu. The setting is gone from the launcher profile.
 - Checked offline (PS2L_CLANG = the RecompDev clang, project = a copy of the tracked files):
@@ -296,7 +297,8 @@ screenshots, a contact sheet and a report (warnings, underruns, slow frames) in 
   100 to 10 by ~10300 (run ended there). Crouched (`r1+lup`) she presses against the first wall and stays there. Guards move and react, so
   stealth kills need input that reads where they are: a memory-reading autopilot (as WRC's), or a save made by
   hand near the end. Rin's position was not found in EE RAM yet (five dumps on route_walk2: no clean candidate).
-- Found on the way: no warnings and no untranslated code in the logs; the play route's 49 screenshots are
+- Found on the way: one VU1 program ran interpreted (a416a43465acffeb, from the courtyard fight; now recompiled);
+  otherwise no warnings and no untranslated code in the logs; the play route's 49 screenshots are
   byte-identical with `GS_THREAD=0` and the default. `--turbo` runs open no sound output, so their underrun count
   says nothing: use `REALTIME=1`.
 
