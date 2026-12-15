@@ -32,20 +32,26 @@ static void missing_code(u32 addr, const char *what) {
 }
 
 /* ---- crashes --------------------------------------------------------------------------
- * An unhandled exception (any thread) is logged with where it happened, a minidump
- * goes to wrc_crash.dmp in the disc folder (dbghelp.dll, loaded only then), and a
- * window run says so in a message box with both paths. CRASH_TEST=<frame> raises an
- * access violation at that frame (to check this path). */
+ * An unhandled exception (any thread) is logged with where it happened, and three files go
+ * into the game folder, kept on this PC (nothing is sent): tenchu_crash.txt (version, time,
+ * the error and where), a small minidump tenchu_crash.dmp (MiniDumpNormal: the threads'
+ * stacks; written as .part, renamed when complete) and tenchu_crash.ini (a copy of the
+ * settings). A window run says so in a message box. CRASH_TEST=<frame> raises an access
+ * violation at that frame (to check this path). From Mat Hoffman 2 and BMX 2's crash
+ * reports, on Tenchu's layout (files next to tenchu.log). */
 typedef BOOL (WINAPI *minidump_fn)(HANDLE, DWORD, HANDLE, int, void *, void *, void *);
 /* set by crash_install: the filter takes no CRT stream lock (another thread may
    have crashed holding it) and loads no DLL (the loader lock) (Codex) */
 static HANDLE crash_log_h = INVALID_HANDLE_VALUE;
 static minidump_fn crash_md;
 static const char *crash_log_name = "the log";
-static void crash_log(const char *fmt, ...) {
+static HANDLE crash_txt = INVALID_HANDLE_VALUE;   /* tenchu_crash.txt while the filter writes it */
+static int crash_txt_ok = 1;                       /* every line of it written whole */
+static void crash_log(const char *fmt, ...) {      /* the same line into the log and tenchu_crash.txt */
     char b[512]; va_list ap; va_start(ap, fmt); int n = vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
     if (n < 0) return; if (n >= (int)sizeof b) n = (int)sizeof b - 1;
     DWORD w; if (crash_log_h != INVALID_HANDLE_VALUE) WriteFile(crash_log_h, b, (DWORD)n, &w, NULL);
+    if (crash_txt != INVALID_HANDLE_VALUE && !(WriteFile(crash_txt, b, (DWORD)n, &w, NULL) && w == (DWORD)n)) crash_txt_ok = 0;
 }
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep);
 static void crash_install(int log_is_file) {
@@ -57,11 +63,26 @@ static void crash_install(int log_is_file) {
 }
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     static volatile LONG once;
-    if (InterlockedExchange(&once, 1)) { Sleep(INFINITE); }   /* a second thread crashing meanwhile waits */
+    static volatile DWORD first_tid;
+    if (InterlockedExchange(&once, 1)) {   /* a second crash meanwhile */
+        if (first_tid == GetCurrentThreadId()) TerminateProcess(GetCurrentProcess(), ep->ExceptionRecord->ExceptionCode);   /* the same thread (in the box's message loop): end at once */
+        Sleep(INFINITE);                  /* another thread waits for the report */
+    }
+    first_tid = GetCurrentThreadId();
     char cwd[4 * MAX_PATH] = "";   /* UTF-8 paths: up to 3 bytes a letter */
     GetCurrentDirectoryA(sizeof cwd, cwd);
     HMODULE base = GetModuleHandleA(NULL);
     u64 at = (u64)(uintptr_t)ep->ExceptionRecord->ExceptionAddress;
+    crash_txt = CreateFileA("tenchu_crash.txt", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    int txt_opened = crash_txt != INVALID_HANDLE_VALUE;
+    if (!txt_opened) DeleteFileA("tenchu_crash.txt");   /* an older run's report is never listed with this one */
+    {   /* the report's head: no folder names in it (the box shows the folder) */
+        const char *app_version(void); SYSTEMTIME t; GetLocalTime(&t);
+        char h[160]; DWORD w;
+        int n = snprintf(h, sizeof h, "Tenchu: Fatal Shadows recomp %s, crash at %04u-%02u-%02u %02u:%02u:%02u\r\n", app_version(),
+                         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        if (crash_txt != INVALID_HANDLE_VALUE && n > 0 && !(WriteFile(crash_txt, h, (DWORD)n, &w, NULL) && w == (DWORD)n)) crash_txt_ok = 0;
+    }
     crash_log("CRASH: exception %08lx at %p (exe+%llx) on thread %lu, frame %llu, EE ra %08x pc-ish %08x\n",
         ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress,
         (unsigned long long)(at - (u64)(uintptr_t)base), GetCurrentThreadId(), (unsigned long long)g_frame, GW(31), GW(31) - 8);
@@ -72,27 +93,40 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     }
     int dumped = 0;
     minidump_fn md = crash_md;
+    DeleteFileA("tenchu_crash.dmp");   /* an older run's: never left beside this run's report */
     if (md) {
-        HANDLE f = CreateFileA("tenchu_crash.dmp", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        HANDLE f = CreateFileA("tenchu_crash.dmp.part", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (f != INVALID_HANDLE_VALUE) {
             /* MINIDUMP_EXCEPTION_INFORMATION is packed to 4 (dbghelp.h): the pointer sits at offset 4 */
 #pragma pack(push, 4)
             struct { DWORD tid; EXCEPTION_POINTERS *ep; BOOL client; } mei = { GetCurrentThreadId(), ep, FALSE };
 #pragma pack(pop)
-            /* MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory: small, with the stacks */
-            dumped = md(GetCurrentProcess(), GetCurrentProcessId(), f, 0x1000 | 0x40, &mei, NULL, NULL) != 0;
+            /* MiniDumpNormal: the threads' stacks and the loaded modules only (a few hundred KB) */
+            dumped = md(GetCurrentProcess(), GetCurrentProcessId(), f, 0, &mei, NULL, NULL) != 0;
             CloseHandle(f);
+            if (dumped) dumped = MoveFileExA("tenchu_crash.dmp.part", "tenchu_crash.dmp", MOVEFILE_REPLACE_EXISTING) != 0;
+            if (!dumped) DeleteFileA("tenchu_crash.dmp.part");
         }
     }
+    int ini = CopyFileA("tenchu.ini", "tenchu_crash.ini", FALSE) != 0;   /* the settings of this run (none on a fresh install) */
+    if (!ini) DeleteFileA("tenchu_crash.ini");
     crash_log("CRASH: %s\n", dumped ? "minidump written to tenchu_crash.dmp" : "no minidump (dbghelp.dll missing or failed)");
+    if (crash_txt != INVALID_HANDLE_VALUE) {
+        HANDLE t = crash_txt; crash_txt = INVALID_HANDLE_VALUE; CloseHandle(t);
+        if (!crash_txt_ok) DeleteFileA("tenchu_crash.txt");   /* a cut-off report (a full disk) is not left */
+    }
+    int txt = txt_opened && crash_txt_ok;
     if (show_window) {
-        char msg[1400];
+        char msg[2000];
         snprintf(msg, sizeof msg, "Tenchu stopped because of an error (exception %08lx at exe+%llx, frame %llu).\n\n"
-                 "Please report it with these files from %s:\n  %s\n%s\n"
+                 "These files are in %s:\n  %s\n%s%s%s\n"
+                 "They stay on this PC: nothing is sent. They hold folder names and pieces of the game's memory. "
+                 "If you want to report the crash, attach them to an issue on the project's GitHub page.\n\n"
                  "(Your memory card files are not affected.)",
                  ep->ExceptionRecord->ExceptionCode, (unsigned long long)(at - (u64)(uintptr_t)base), (unsigned long long)g_frame,
-                 cwd, crash_log_name, dumped ? "  tenchu_crash.dmp" : "  (no crash dump could be written)");
-        MessageBoxA(NULL, msg, "Tenchu: crash", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+                 cwd, crash_log_name, txt ? "  tenchu_crash.txt\n" : "", dumped ? "  tenchu_crash.dmp\n" : "  (no crash dump could be written)\n",
+                 ini ? "  tenchu_crash.ini (your settings)\n" : "");
+        MessageBoxA(NULL, msg, "Tenchu: crash", MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
     }
     return EXCEPTION_EXECUTE_HANDLER;   /* end the process (exit code = the exception code) */
 }

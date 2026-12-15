@@ -94,6 +94,12 @@ menu, "Copy log" puts this run's log (its last 1 MB) on the clipboard and
 "Open log folder" shows the files. Your user folder is written as
 `%USERPROFILE%`; folders outside it show as they are.
 
+If the game crashes, it says so in a box and leaves `tenchu_crash.txt`, a
+small `tenchu_crash.dmp` and `tenchu_crash.ini` (a copy of your settings)
+next to the log. They stay on your PC; zip them and attach the zip to an
+issue if you want to report the crash. The dump holds folder names (with
+your user name) and pieces of the game's memory.
+
 For a bug report, set "Log detail" to Verbose (`log_level = verbose` in
 `tenchu.ini`), play until the problem shows, then attach `tenchu.log` ("Open
 log folder"); Copy log holds only the last 1 MB. Set it back to Normal
