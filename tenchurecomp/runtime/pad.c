@@ -324,248 +324,237 @@ static int intro_press(void) {
     return g_frame - pressed < 6 ? B_START : 0;
 }
 
-/* AUTOPILOT=1 (test runs with PAD_SCRIPT only): steers player 1's car along
-   the road so a scripted run can finish a stage. The script still holds X
-   (throttle); the autopilot sets the left stick X and lets go of X in sharp
-   bends. Data (NOTES "Autopilot"):
-   - car world matrix: *(u32*)0x22e664 -> rows right +0x00, up +0x10,
-     forward +0x20, position +0x30 (Y up, 1 unit ~ 1 m);
-   - road lines: a heap table of 8-64 pointers to parallel lines across the
-     road (vec4 x y z w, 1000-1200 points ~5 units apart (1007 on Monaco SS1), in driving order).
-     No static pointer leads to it on every stage, so EE RAM is scanned for
-     it: the table whose middle line passes nearest the car (under 40 units).
-     The middle line is the path. */
+/* AUTOPILOT=1 (test runs with PAD_SCRIPT only; NOTES "Autopilot"): reads Rin and the enemies from EE RAM
+   so a scripted run can play a level. Data (Hagakure Village, 2026-12-15):
+   - characters are heap blocks of 0x1800 bytes (block header: +0 prev, +4 next, +8 size 0x1800, +0xc 0x17a0);
+     +0x20 the update function: 0x00181650 Rin, 0x0019eae0 a guard;
+   - +0x64 heading (radians; facing (-sin, -cos) in x z), +0x70 position x y z (y down, ~1 unit = 1 cm),
+     +0xa0 health (float; Rin 100, guards 30-35). */
 static int autopilot_on = -1;
 #define AP_RAM ((u64)sizeof ee_ram)
-/* an EE address (any segment mirror) whose len bytes lie in RAM above 1 MB */
-static int ap_in(u32 a, u32 len) { u64 pa = a & 0x1fffffffu; return pa >= 0x100000 && pa + len <= AP_RAM; }
+#define AP_RIN_T 0x00181650u
+#define AP_FOE_T 0x0019eae0u
 static u32 ap_rd(u32 a) { u64 pa = a & 0x1fffffffu; return pa + 4 <= AP_RAM ? *(u32 *)(ee_ram + pa) : 0; }
-static const float *ap_vec(u32 a) { return (const float *)(ee_ram + (a & 0x1fffffffu)); }   /* only after ap_in */
-static int ap_finite(const float *v) { for (int i = 0; i < 3; i++) if (!(v[i] > -1e6f && v[i] < 1e6f)) return 0; return 1; }
-
-/* a road line starts here: 16-aligned, 4 finite points at most 100 units apart,
-   not all repeats (the first gap is ~50 units on Monaco SS5, outer lines repeat points) */
-static int ap_isline(u32 a) {
-    if ((a & 15) || !ap_in(a, 16 * 8)) return 0;
-    const float *v = ap_vec(a);
-    int moves = 0;
-    for (int k = 0; k < 3; k++) {
-        const float *p = v + 4 * k, *q = p + 4;
-        if (!ap_finite(p) || !ap_finite(q)) return 0;
-        float dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2], d = dx * dx + dy * dy + dz * dz;
-        if (d > 10000.f) return 0;
-        moves |= d > 0.25f;
+static float ap_f(u32 a) { u32 w = ap_rd(a); float f; memcpy(&f, &w, 4); return f; }
+static int ap_isobj(u32 a, u32 t) { return ap_rd(a + 8) == 0x1800 && ap_rd(a + 12) == 0x17a0 && ap_rd(a + 0x20) == t; }
+static u32 ap_rin, ap_foe[32]; static int ap_nfoe;
+static void ap_scan(void) {
+    ap_rin = 0; ap_nfoe = 0;
+    for (u32 a = 0x100000; a + 0x1800 <= AP_RAM; a += 0x80) {
+        if (ap_rd(a + 8) != 0x1800 || ap_rd(a + 12) != 0x17a0) continue;
+        u32 t = ap_rd(a + 0x20);
+        if (t == AP_RIN_T && !ap_rin) ap_rin = a;
+        else if (t == AP_FOE_T && ap_nfoe < 32) ap_foe[ap_nfoe++] = a;
     }
-    return moves;
 }
+/* camera (static): +0x00 eye, +0x20 forward, +0x40 look-at. Left stick up runs along the camera's yaw,
+   right turns to its right: stick angle = wanted heading - camera yaw (lx = sin, ly = -cos). */
+#define AP_CAM 0x004fcb90u
+static float ap_yaw_of(float dx, float dz) { return atan2f(-dx, -dz); }
+static float ap_wrap(float a) { while (a > 3.14159265f) a -= 6.2831853f; while (a < -3.14159265f) a += 6.2831853f; return a; }
 
-/* points in a line: until a gap over 100 units, a bad value or the end of RAM
-   (outer lines repeat points) */
-static int ap_npts(u32 a) {
-    u64 room = (AP_RAM - (a & 0x1fffffffu)) / 16;
-    int max = room < 16384 ? (int)room : 16384, n = 1;
-    const float *L = ap_vec(a);
-    for (; n < max; n++) {
-        const float *p = L + 4 * (n - 1), *q = L + 4 * n;
-        if (!ap_finite(q)) break;
-        float dx = q[0] - p[0], dz = q[2] - p[2];
-        if (dx * dx + dz * dz > 10000.f) break;
+/* the map: a grid of 50-unit cells (narrow gaps count) from Rin's start eastwards (the village lies east and south). Nothing is known at first; a step from a cell to a
+   neighbour that fails (Rin does not get there) blocks that step, and A* plans around the blocked steps. */
+#define AP_G 256
+#define AP_CELL 50.f
+static u8 ap_block[AP_G][AP_G];          /* bit d: the step in direction d failed twice */
+static u8 ap_tried[AP_G][AP_G];          /* bit d: it failed once (the retry jumps) */
+static float ap_ox, ap_oz;
+static const int ap_dx[8] = { 1, 1, 0, -1, -1, -1, 0, 1 }, ap_dz[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+static int ap_cx(float x) { int c = (int)floorf((x - ap_ox) / AP_CELL); return c < 0 ? 0 : c >= AP_G ? AP_G - 1 : c; }
+static int ap_cz(float z) { int c = (int)floorf((z - ap_oz) / AP_CELL); return c < 0 ? 0 : c >= AP_G ? AP_G - 1 : c; }
+static float ap_wx(int c) { return ap_ox + (c + 0.5f) * AP_CELL; }
+static float ap_wz(int c) { return ap_oz + (c + 0.5f) * AP_CELL; }
+static int ap_path[AP_G * AP_G], ap_plen;   /* cells (x | z << 8) from the next one to the goal */
+/* A* from (x0,z0) to (x1,z1); returns the path length in cells, 0 when there is no path */
+static int ap_plan(int x0, int z0, int x1, int z1) {
+    static float g[AP_G * AP_G]; static int from[AP_G * AP_G]; static u8 closed[AP_G * AP_G];
+    static int heap[AP_G * AP_G * 8]; static float hk[AP_G * AP_G * 8]; int hn = 0;
+    for (int i = 0; i < AP_G * AP_G; i++) { g[i] = 1e30f; closed[i] = 0; }
+    int s = x0 | z0 << 8, t = x1 | z1 << 8;
+#define H(c) sqrtf((float)((((c) & 255) - x1) * (((c) & 255) - x1) + (((c) >> 8) - z1) * (((c) >> 8) - z1)))
+#define PUSH(c, k) do { int i_ = hn++; while (i_ && hk[(i_ - 1) / 2] > (k)) { heap[i_] = heap[(i_ - 1) / 2]; hk[i_] = hk[(i_ - 1) / 2]; i_ = (i_ - 1) / 2; } heap[i_] = (c); hk[i_] = (k); } while (0)
+    g[s] = 0; from[s] = -1; PUSH(s, H(s));
+    int found = 0;
+    while (hn) {
+        int c = heap[0]; float lk = hk[--hn]; int lc = heap[hn], i = 0;
+        if (hn) {
+            for (;;) { int l = 2 * i + 1; if (l >= hn) break; if (l + 1 < hn && hk[l + 1] < hk[l]) l++; if (hk[l] >= lk) break; heap[i] = heap[l]; hk[i] = hk[l]; i = l; }
+            heap[i] = lc; hk[i] = lk;
+        }
+        if (closed[c]) continue;
+        closed[c] = 1;
+        if (c == t) { found = 1; break; }
+        int cx = c & 255, cz = c >> 8;
+        for (int d = 0; d < 8; d++) {
+            if (ap_block[cx][cz] & (1 << d)) continue;
+            int nx = cx + ap_dx[d], nz = cz + ap_dz[d];
+            if (nx < 0 || nz < 0 || nx >= AP_G || nz >= AP_G) continue;
+            if ((d & 1) && (ap_block[cx][cz] & (1 << ((d + 1) & 7) | 1 << ((d + 7) & 7)))) continue;   /* no corner cutting */
+            int n = nx | nz << 8; float ng = g[c] + ((d & 1) ? 1.4142f : 1.f);
+            if (ng < g[n] && hn < AP_G * AP_G * 8) { g[n] = ng; from[n] = c; PUSH(n, ng + H(n)); }
+        }
     }
+#undef H
+#undef PUSH
+    if (!found) return ap_plen = 0;
+    int n = 0; for (int c = t; c != s; c = from[c]) n++;
+    ap_plen = n; for (int c = t, k = n - 1; c != s; c = from[c], k--) ap_path[k] = c;
     return n;
 }
 
-/* squared distance from (cx, cz) to the nearest of np points of line L */
-static float ap_near(const float *L, int np, float cx, float cz, int *at) {
-    float best = 1e30f; int bi = 0;
-    for (int i = 0; i < np; i++) {
-        float dx = L[4 * i] - cx, dz = L[4 * i + 2] - cz, d = dx * dx + dz * dz;
-        if (d < best) { best = d; bi = i; }
+/* per-guard state, kept by the guard's block address (the scan order changes when blocks come and go) */
+static u32 ap_gaddr[64]; static float ap_ghp[64]; static u64 ap_gskip[64]; static int ap_ng;
+static int ap_gslot(u32 e) {
+    for (int i = 0; i < ap_ng; i++) if (ap_gaddr[i] == e) return i;
+    int i = ap_ng < 64 ? ap_ng++ : -1;
+    for (int k = 0; i < 0 && k < 64; k++) {   /* full: reuse the slot of a block no longer in the scan */
+        int live = 0; for (int j = 0; j < ap_nfoe; j++) live |= ap_foe[j] == ap_gaddr[k];
+        if (!live) i = k;
     }
-    if (at) *at = bi;
-    return best;
+    if (i < 0) i = 0;
+    ap_gaddr[i] = e; ap_ghp[i] = 0; ap_gskip[i] = 0;
+    return i;
 }
-
-/* scan EE RAM for the road-line table nearest the car; 0 if none */
-static u32 ap_scan(float cx, float cz, int *nl) {
-    const u32 *w = (const u32 *)ee_ram;
-    u32 nw = (u32)(AP_RAM / 4), pick = 0; float pick_d = 1600.f;
-    for (u32 k = 0x100000 / 4; k < nw; k++) {
-        if (!ap_isline(w[k])) continue;
-        u32 j = k;
-        while (j < nw && j - k < 64 && ap_isline(w[j])) j++;
-        u32 n = j - k;
-        if (n >= 8) {
-            u32 mid = w[k + n / 2];
-            int np = ap_npts(mid);
-            if (np >= 400) {                  /* stage lines run ~1000 points; menu-time data ~200 */
-                int at; float d = ap_near(ap_vec(mid), np, cx, cz, &at);
-                if (d < pick_d && at < np - 3) { pick_d = d; pick = k * 4; *nl = (int)n; }   /* not one the car has reached the end of */
-            }
-        }
-        k = j - 1;   /* the loop's k++ then looks at w[j] (a full 64-pointer run may go on) (Codex) */
-    }
-    return pick;
-}
+static int ap_ok(float v) { return v > -1e6f && v < 1e6f; }
 
 static void autopilot(pad_in *p) {
-    static u32 tab, last_line; static int nl, idx, done, lost, driven, stopped, at_end; static float px, pz, speed;
-    static u64 last_log, last_scan, held_since;
-    static u32 rc_last; static int rc_still, rev_left, rev_tries, rev_bi, still_f, rev_mode; static float ax, az;
-    /* AUTOPILOT=2, rally mode: the script only has to reach the first stage.
-       From the first race clock on, the autopilot drives each stage and plays
-       the menus between stages itself (Single rally, NOTES "Autopilot"):
-       state 0 waits for a race clock that starts (counting up from under 1200
-       frames, 30 frames running); 1 drives (X held); 2, from the finish:
-       X at +270 (results), X at +570 (replay menu), Down x4, X at +720
-       ("continue rally"); then 0 again with X every 300 frames (name entry
-       "ok", "continue", rally results, stage map, setup, "start race"). */
-    static int rstate; static u64 rt0; static u32 rw_last; static int rw_run, rstage;
-    if (autopilot_on == 2) {
-        if (rstate == 1 && done) {
-            if (rc_still >= 30) {
-                rstate = 2; rt0 = g_frame; done = 0;
-                LOG("autopilot: rally: stage %d over at frame %llu, menus next\n", rstage, (unsigned long long)g_frame);
-            } else {   /* gave up stuck with the clock running: menu presses now would land in the race (Codex) */
-                rstate = 3;
-                LOG("autopilot: rally: gave up on stage %d at frame %llu (stuck); the pad stays at rest\n", rstage, (unsigned long long)g_frame);
+    static u64 last_scan, done_frame = ~0ull, last_frame, step_at, back_until, start, target_since, wd_at;
+    static pad_in out; static int kills, step_d = -1, step_cx, step_cz, replan = 1, nblock, step_jump;
+    static u32 tgt; static float step_x, step_z, wd_x, wd_z, back_yaw; static u64 jump_at;
+    if (done_frame == g_frame) { *p = out; return; }
+    done_frame = g_frame;
+    for (int i = 0; i < nscripts[0]; i++) if (scripts[0][i].frame >= g_frame) { out = *p; return; }   /* the script still runs */
+    /* rescan every 120 frames; while Rin is missing (loading, cutscenes) every 30 */
+    if ((ap_rin && !ap_isobj(ap_rin, AP_RIN_T)) || g_frame - last_scan >= (ap_rin ? 120u : 30u)) { ap_scan(); last_scan = g_frame; }
+    out = *p;
+    if (!ap_rin) return;
+    u32 r = ap_rin;
+    float x = ap_f(r + 0x70), y = ap_f(r + 0x74), z = ap_f(r + 0x78), hp = ap_f(r + 0xa0);
+    const float cf[3] = { ap_f(AP_CAM + 0x20), ap_f(AP_CAM + 0x24), ap_f(AP_CAM + 0x28) };
+    if (!(cf[0] * cf[0] + cf[2] * cf[2] > 0.01f) || !ap_ok(x) || !ap_ok(y) || !ap_ok(z)) return;
+    if (!start) {
+        start = g_frame; ap_ox = x - 3200.f; ap_oz = z - 9600.f;   /* x -3200..+9600, z -9600..+3200 */
+        LOG("autopilot: Rin at %.0f %.0f %.0f, %d guards, driving from frame %llu\n", x, y, z, ap_nfoe, (unsigned long long)g_frame);
+    }
+    float cam = ap_yaw_of(cf[0], cf[2]);
+    int cx = ap_cx(x), cz = ap_cz(z);
+    /* the nearest guard alive and not skipped; the current one is kept unless another is 15% nearer */
+    u32 best = 0; float bd = 1e30f, td = 1e30f;
+    for (int i = 0; i < ap_nfoe; i++) {
+        u32 e = ap_foe[i]; int s = ap_gslot(e); float ehp = ap_f(e + 0xa0), ex = ap_f(e + 0x70), ez = ap_f(e + 0x78);
+        if (!(ehp > 0) && ap_ghp[s] > 0) { kills++; LOG("autopilot: guard %08x down at frame %llu (%d down)\n", e, (unsigned long long)g_frame, kills); }
+        ap_ghp[s] = ehp;
+        if (!(ehp > 0) || !ap_ok(ex) || !ap_ok(ez) || g_frame < ap_gskip[s]) continue;
+        float d = (ex - x) * (ex - x) + (ez - z) * (ez - z);
+        if (e == tgt) td = d;
+        if (d < bd) { bd = d; best = e; }
+    }
+    if (td < 1e30f && bd > td * 0.7225f) { best = tgt; bd = td; }   /* 0.85 squared */
+    if (best != tgt) {
+        tgt = best; replan = 1; target_since = g_frame;
+        if (best) LOG("autopilot: frame %llu target guard %08x at %.0f %.0f %.0f, %.0f away\n", (unsigned long long)g_frame, best,
+                      ap_f(best + 0x70), ap_f(best + 0x74), ap_f(best + 0x78), sqrtf(bd));
+        else LOG("autopilot: frame %llu no guard left to go to (%d down)\n", (unsigned long long)g_frame, kills);
+    }
+    if (!tgt) { out.lx = out.ly = 0x80; out.buttons = 0; *p = out; return; }
+    u32 e = tgt;
+    float tx = ap_f(e + 0x70), ty = ap_f(e + 0x74), tz = ap_f(e + 0x78), dist = sqrtf(bd);
+    if (g_frame - target_since > 14400) {   /* 4 minutes on one guard: leave it a while */
+        ap_gskip[ap_gslot(e)] = g_frame + 5400; LOG("autopilot: guard %08x not reached in 14400 frames, skipped\n", e);
+        tgt = 0; *p = out; return;
+    }
+    int attack = dist < 220.f && fabsf(ty - y) < 200.f;   /* not one on a roof above, or below */
+    float want;
+    u16 b = 0;
+    if (attack) { want = ap_yaw_of(tx - x, tz - z); step_d = -1; replan = 1; wd_at = g_frame; wd_x = x; wd_z = z; }
+    else if (g_frame < back_until) { want = back_yaw; wd_at = g_frame; wd_x = x; wd_z = z; }   /* stepping back from a wall */
+    else {
+        /* no progress at all for 150 frames (pressed to a wall, on a cell corner): the step fails */
+        if (g_frame - wd_at >= 150) {
+            if (sqrtf((x - wd_x) * (x - wd_x) + (z - wd_z) * (z - wd_z)) < 60.f && step_d >= 0) step_at = 0;
+            wd_at = g_frame; wd_x = x; wd_z = z;
+        }
+        /* the step in progress: arrived in its cell, or failed (45 frames moving under 40 units, or 75 frames) */
+        if (step_d >= 0) {
+            int nx = step_cx + ap_dx[step_d], nz = step_cz + ap_dz[step_d];
+            float moved = sqrtf((x - step_x) * (x - step_x) + (z - step_z) * (z - step_z));
+            if (cx == nx && cz == nz && moved > 20.f) step_d = -1;
+            else if ((cx != step_cx || cz != step_cz) && moved > 40.f) { step_d = -1; replan = 1; }   /* somewhere else */
+            else if ((g_frame - step_at > 45 && moved < 40.f) || g_frame - step_at > 75) {   /* on a cell edge Rin may flicker between two cells; or she slides along a wall */
+                /* a guard near Rin (a fight, or one in the way) does not make a wall */
+                int foe_near = 0;
+                for (int i = 0; i < ap_nfoe; i++) if (ap_f(ap_foe[i] + 0xa0) > 0) {
+                    float dx = ap_f(ap_foe[i] + 0x70) - x, dy = ap_f(ap_foe[i] + 0x74) - y, dz = ap_f(ap_foe[i] + 0x78) - z;
+                    if (dx * dx + dz * dz < 400.f * 400.f && fabsf(dy) < 200.f) foe_near = 1;
+                }
+                int was = nblock;
+                if (!foe_near) {
+                    if (ap_tried[step_cx][step_cz] & (1 << step_d)) { ap_block[step_cx][step_cz] |= 1 << step_d; nblock++; }
+                    else ap_tried[step_cx][step_cz] |= 1 << step_d;
+                }
+                if (g_log_pad || (nblock != was && nblock % 20 == 1))
+                    LOG("autopilot: frame %llu step %d,%d dir %d failed (%d blocked)\n", (unsigned long long)g_frame, step_cx, step_cz, step_d, nblock);
+                /* step back 15 frames, then plan again: a retry then starts with a run-up */
+                back_yaw = ap_yaw_of((float)-ap_dx[step_d], (float)-ap_dz[step_d]);
+                back_until = g_frame + 15; step_d = -1; replan = 1;
+                *p = out; return;
             }
         }
-        if (rstate == 3) { p->buttons = 0; return; }
-        if (rstate == 1) p->buttons |= B_CROSS;
-        else {
-            u64 t = g_frame - rt0; u16 b = 0;
-            if (rstate == 2) {
-                static const struct { u16 at, b; } seq[] = {
-                    { 270, B_CROSS }, { 570, B_CROSS }, { 620, B_DOWN }, { 640, B_DOWN }, { 660, B_DOWN }, { 680, B_DOWN }, { 720, B_CROSS } };
-                for (unsigned i = 0; i < sizeof seq / sizeof seq[0]; i++) if (t >= seq[i].at && t < seq[i].at + 6u) b = seq[i].b;
-                if (t >= 726) { rstate = 0; rt0 = g_frame; }
-            } else if (rstage && t >= 300 && t % 300 < 6) b = B_CROSS;
-            if (rstage) p->buttons = b;   /* between stages the autopilot owns the pad; before the first, the script */
-            /* a new stage: its race clock counts up from near 0 */
-            u32 car0 = ap_rd(0x22e664);
-            if (rstate == 0 && ap_in(car0 + 0x26c8, 8) && ap_rd(car0 + 0x26cc) == 60) {
-                u32 rc = ap_rd(car0 + 0x26c8);
-                /* 30 samples in a row, each 1-4 frames on from the last (Codex: no jumps, no resets) */
-                rw_run = rc > rw_last && rc - rw_last <= 4 && rc < 1200 ? rw_run + 1 : 0; rw_last = rc;
-                if (rw_run >= 30) {
-                    rstate = 1; rstage++; rw_run = 0;
-                    held_since = 0; done = driven = stopped = rc_still = rev_left = rev_tries = still_f = 0; last_line = 0;
-                    tab = 0;   /* scan for this stage's road; the last stage's table may still look valid (Codex) */
-                    LOG("autopilot: rally: stage %d started at frame %llu, driving\n", rstage, (unsigned long long)g_frame);
-                    p->buttons = B_CROSS;
+        if (step_d < 0) {
+            int gx = ap_cx(tx), gz = ap_cz(tz);
+            if (!replan && ap_plen > 1 && ap_path[0] == (cx | cz << 8)) { memmove(ap_path, ap_path + 1, (ap_plen - 1) * sizeof ap_path[0]); ap_plen--; }
+            else if (!(gx == cx && gz == cz)) {
+                int ok = ap_plan(cx, cz, gx, gz);
+                if (!ok) {   /* walled in: forget the walls within 6 cells and try again */
+                    for (int i = cx - 6; i <= cx + 6; i++) for (int k = cz - 6; k <= cz + 6; k++)
+                        if (i >= 0 && k >= 0 && i < AP_G && k < AP_G) ap_block[i][k] = ap_tried[i][k] = 0;
+                    LOG("autopilot: frame %llu no path to guard %08x: walls near Rin forgotten\n", (unsigned long long)g_frame, e);
+                    ok = ap_plan(cx, cz, gx, gz);
                 }
-            } else if (rstate == 0) rw_run = 0;   /* a bad sample breaks the run */
-            if (rstate != 1) return;
+                if (!ok) {
+                    ap_gskip[ap_gslot(e)] = g_frame + 3600; LOG("autopilot: frame %llu no path to guard %08x, skipped\n", (unsigned long long)g_frame, e);
+                    tgt = 0; *p = out; return;
+                }
+                replan = 0;
+            } else {
+                ap_plen = 0;
+                if (fabsf(ty - y) >= 200.f) {   /* under (or over) a guard on a roof: not reachable this way */
+                    ap_gskip[ap_gslot(e)] = g_frame + 3600;
+                    LOG("autopilot: frame %llu guard %08x is %.0f above/below Rin, skipped\n", (unsigned long long)g_frame, e, y - ty);
+                    tgt = 0; *p = out; return;
+                }
+            }
+            if (ap_plen) {
+                int n = ap_path[0], nx = n & 255, nz = n >> 8;
+                for (int d = 0; d < 8; d++) if (cx + ap_dx[d] == nx && cz + ap_dz[d] == nz) step_d = d;
+                if (step_d >= 0) {
+                    step_cx = cx; step_cz = cz; step_at = g_frame; step_x = x; step_z = z;
+                    step_jump = (ap_tried[cx][cz] >> step_d) & 1; jump_at = 0;
+                } else replan = 1;
+            }
         }
+        if (step_d >= 0) {
+            /* aim between the next cell's centre and the one after it, when there is one */
+            float ax = ap_wx(ap_path[0] & 255), az = ap_wz(ap_path[0] >> 8);
+            if (ap_plen > 1) { ax = (ax + ap_wx(ap_path[1] & 255)) / 2; az = (az + ap_wz(ap_path[1] >> 8)) / 2; }
+            want = ap_yaw_of(ax - x, az - z);
+            /* the retry: a running jump, taken 45 units before the next cell's centre (about 20 before its edge) */
+            if (step_jump && !jump_at && (ap_wx(ap_path[0] & 255) - x) * (ap_wx(ap_path[0] & 255) - x) + (ap_wz(ap_path[0] >> 8) - z) * (ap_wz(ap_path[0] >> 8) - z) < 45.f * 45.f) jump_at = g_frame;
+            if (jump_at && g_frame - jump_at < 8) b |= B_CROSS;
+        } else want = ap_yaw_of(tx - x, tz - z);
     }
-    /* a drive is the script holding X 30 frames or more (menu taps are
-       shorter); "done" (stopped 4 s after driving: the finish, or stuck) lets
-       go of X until the script releases it */
-    if (!(p->buttons & B_CROSS)) {
-        if (held_since && driven) LOG("autopilot: script let go of X at frame %llu\n", (unsigned long long)g_frame);
-        held_since = 0; done = driven = stopped = rc_still = rev_left = rev_tries = 0;
-        last_line = 0;   /* the next drive (a restart may reuse the line) searches the whole line (Codex) */
-        return;
+    if (attack && (g_frame & 7) < 4) b |= B_SQUARE;
+    float a = ap_wrap(want - cam);
+    float mag = attack && dist < 120.f ? 0.4f : 1.f;   /* close: a small push only turns toward the guard */
+    out.lx = (u8)(128 + 127 * mag * sinf(a)); out.ly = (u8)(128 - 127 * mag * cosf(a));
+    out.buttons = b;
+    if (g_frame - last_frame >= 60) {
+        last_frame = g_frame;
+        LOG("autopilot: f %llu rin %.0f %.0f %.0f hp %.1f | guard %08x %.0f away hp %.1f | path %d\n", (unsigned long long)g_frame,
+            x, y, z, hp, e, dist, ap_f(e + 0xa0), ap_plen);
     }
-    if (!held_since) held_since = g_frame;
-    if (done) { p->buttons &= (u16)~B_CROSS; return; }
-    if (g_frame - held_since < 30) return;
-    u32 car = ap_rd(0x22e664);
-    if (!ap_in(car, 64)) return;
-    const float *M = ap_vec(car);
-    if (!ap_finite(M) || !ap_finite(M + 8) || !ap_finite(M + 12)) return;
-    float cx = M[12], cz = M[14];
-    /* the race clock: u32 frames at car+0x26c8 with the rate (60) after it, found
-       on two stages; it runs from the countdown and stops at the finish. Read
-       before the road checks, so a finish off the road counts too (Codex). */
-    int clock_ok = ap_in(car + 0x26c8, 8) && ap_rd(car + 0x26cc) == 60;
-    if (clock_ok) { u32 rc = ap_rd(car + 0x26c8); rc_still = rc == rc_last ? rc_still + 1 : 0; rc_last = rc; }
-    else rc_still = 0;
-    if (driven && clock_ok && rc_still >= 30) {
-        done = 1; p->buttons &= (u16)~B_CROSS;
-        LOG("autopilot: race clock stopped at frame %llu: finished, X released\n", (unsigned long long)g_frame);
-        return;
-    }
-    /* the table: kept while its lines still look like lines; rescanned (at
-       most every 120 frames) when it is gone or the car has been off it 60 frames */
-    if (tab && (!ap_in(tab, 4 * (u32)nl) || !ap_isline(ap_rd(tab)) || !ap_isline(ap_rd(tab + 4 * (nl / 2))))) tab = 0;
-    if ((!tab || lost >= 60 || at_end >= 30) && (!last_scan || g_frame - last_scan >= 120)) {
-        last_scan = g_frame; lost = at_end = 0;
-        int n = 0; u32 t = ap_scan(cx, cz, &n);
-        if (t && t != tab) LOG("autopilot: road table %08x (%d lines) at frame %llu\n", t, n, (unsigned long long)g_frame);
-        if (t) { tab = t; nl = n; }
-    }
-    if (!tab) return;
-    u32 line = ap_rd(tab + 4 * (nl / 2));
-    if (!ap_isline(line)) return;
-    const float *L = ap_vec(line);
-    int np = ap_npts(line); if (np < 8) return;
-    /* nearest point: whole line on a new line, else a window from the last index */
-    int lo = 0, hi = np - 1;
-    if (line == last_line) { lo = idx - 20 < 0 ? 0 : idx - 20; hi = idx + 60 > np - 1 ? np - 1 : idx + 60; }
-    else { last_line = line; px = cx; pz = cz; speed = 0; ax = cx; az = cz; still_f = 0; }   /* a new section of the road, or a new stage */
-    int bi;
-    float best = ap_near(L + 4 * lo, hi - lo + 1, cx, cz, &bi); bi += lo;
-    if (best > 1600.f && (lo > 0 || hi < np - 1)) best = ap_near(L, np, cx, cz, &bi);   /* lost the car (restart, replay) */
-    idx = bi;
-    /* hands off whenever the car is off the road (replays, menus) */
-    if (best > 1600.f) {
-        lost++; px = cx; pz = cz;
-        if (rev_left) { rev_left--; if (rev_mode != 2 && rev_mode != 3) p->buttons = (u16)((p->buttons & ~B_CROSS) | B_SQUARE); }   /* a manoeuvre that left the road finishes, straight (Codex) */
-        return;
-    }
-    lost = 0; at_end = bi >= np - 3 ? at_end + 1 : 0;   /* the end of a road section: look for the next one */
-    float v = sqrtf((cx - px) * (cx - px) + (cz - pz) * (cz - pz)) * 60.f;   /* units per second */
-    if (v < 200.f) speed = speed * 0.9f + v * 0.1f;
-    px = cx; pz = cz;
-    if (speed > 5.f) driven = 1;
-    stopped = driven && speed < 1.f ? stopped + 1 : 0;
-    /* stuck (stopped 2 s, the clock still running): back up 2 s with Square,
-       steering the other way, then drive on; 5 tries per spot (a spot = no
-       progress of 20 points). Without the clock, or out of tries, stopped 4 s
-       ends the drive as before. */
-    /* also stuck: the car jitters against an obstacle (speed 2-3, never under 1) and
-       stays within 6 units of one spot for 3 s. A back-up grows 60 frames per try. */
-    if (driven && (cx - ax) * (cx - ax) + (cz - az) * (cz - az) > 36.f) { ax = cx; az = cz; still_f = 0; }
-    else if (driven) still_f++;
-    if (!rev_left && clock_ok && rc_still == 0 && (stopped >= 120 || still_f >= 180)) {   /* 2 s: near the finish the car stops up to ~50 frames before the clock */
-        if (!rev_tries || bi > rev_bi + 20 || bi < rev_bi - 20) { rev_bi = bi; rev_tries = 0; }
-        if (rev_tries < 12) {
-            rev_mode = rev_tries % 6; rev_left = 120 + 60 * (rev_tries > 5 ? 5 : rev_tries); rev_tries++; stopped = 0; still_f = 0; ax = cx; az = cz;
-            LOG("autopilot: stuck at frame %llu (point %d/%d, %.1f off the line): reversing, try %d\n",
-                (unsigned long long)g_frame, bi, np, sqrtf(best), rev_tries);
-        }
-    }
-    if (!rev_left && ((stopped >= 240 && (!clock_ok || rc_still > 0 || rev_tries >= 12)) || (rev_tries >= 12 && still_f >= 600))) {   /* with the clock running, 12 tries; then give up, jitter or not */
-        done = 1; p->buttons &= (u16)~B_CROSS;
-        LOG("autopilot: stopped 4 s at frame %llu (point %d/%d, %.1f off the line): done, X released\n",
-            (unsigned long long)g_frame, bi, np, sqrtf(best));
-        return;
-    }
-    /* target: walk the line ahead by 12 units + 0.6 s of travel */
-    float ahead = 12.f + speed * 0.6f, walked = 0; int ti = bi;
-    while (ti + 1 < np && walked < ahead) {
-        float dx = L[4 * (ti + 1)] - L[4 * ti], dz = L[4 * (ti + 1) + 2] - L[4 * ti + 2];
-        walked += sqrtf(dx * dx + dz * dz); ti++;
-    }
-    float tx = L[4 * ti] - cx, tz = L[4 * ti + 2] - cz;
-    float fwd = M[8] * tx + M[10] * tz, side = M[0] * tx + M[2] * tz;
-    float ang = atan2f(side, fwd);                          /* + = target on the car's right */
-    float s = ang / 0.35f; if (s > 1) s = 1; if (s < -1) s = -1;
-    if (rev_left) {   /* backing up: the nose swings toward the target; when that fails (wedged), the tries cycle: straight back, full lock forward left/right, full lock back left/right */
-        rev_left--;
-        static const signed char ms[6] = { 0, 0, -1, 1, -1, 1 };
-        if (rev_mode == 0) s = -s; else s = (float)ms[rev_mode];
-        if (rev_mode == 2 || rev_mode == 3) p->buttons |= B_CROSS;
-        else p->buttons = (u16)((p->buttons & ~B_CROSS) | B_SQUARE);
-    }
-    int lx = 0x80 + (int)(s * 127.f); p->lx = (u8)(lx < 0 ? 0 : lx > 255 ? 255 : lx);
-    if (!rev_left && fabsf(ang) > 0.5f && speed > 15.f) p->buttons &= (u16)~B_CROSS;   /* ease off in sharp bends */
-    if (g_frame - last_log >= 120) {
-        last_log = g_frame;
-        LOG("autopilot: frame %llu lines %d pt %d/%d off %.1f speed %.1f ang %.2f lx %d pos %.0f %.0f\n",
-            (unsigned long long)g_frame, nl, bi, np, sqrtf(best), speed, ang, p->lx, cx, cz);
-    }
+    *p = out;
 }
 
 /* one player's input; returns whether that player's pad is plugged in */
@@ -603,7 +592,7 @@ static int read_host(int port, pad_in *p) {
 
     if (g_cfg.gamepad && g_cfg.pad2 != 2 && xi_read(0, &x)) gamepad_in(p, &x);
     p->buttons |= (u16)intro_press();
-    if (autopilot_on < 0) { const char *e = getenv("AUTOPILOT"); autopilot_on = e && nscripts[0] > 0 ? atoi(e) : 0;   /* 1 stage drives, 2 whole rallies */ }
+    if (autopilot_on < 0) { const char *e = getenv("AUTOPILOT"); autopilot_on = e && nscripts[0] > 0 ? atoi(e) : 0; }
     if (autopilot_on) autopilot(p);
     return 1;
 }

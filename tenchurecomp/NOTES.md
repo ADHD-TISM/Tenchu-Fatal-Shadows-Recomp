@@ -8,7 +8,7 @@ the disc image `SLUS-21129 (1.00).iso`, `disc\` (files taken from it),
 Runtime and tools were copied from the WRC recomp
 (`Downloads\Compressed\WRC - World Rally Championship (USA)\wrcrecomp`, release
 v0.1.8) and changed only where Tenchu needed it. Many WRC-only parts are still
-in the runtime (autopilot, WRC's ee_hook bodies in main.c): inert for Tenchu. The names
+in the runtime (WRC's ee_hook bodies in main.c): inert for Tenchu; the autopilot is Tenchu's now ("Autopilot"). The names
 (tenchu.ini, window title) and widescreen are Tenchu's now.
 
 ## Build and run
@@ -296,11 +296,40 @@ screenshots, a contact sheet and a report (warnings, underruns, slow frames) in 
   house and crosses the lantern courtyard (~frame 8540); a guard sees Rin, they fight, and her health falls from
   100 to 10 by ~10300 (run ended there). Crouched (`r1+lup`) she presses against the first wall and stays there. Guards move and react, so
   stealth kills need input that reads where they are: a memory-reading autopilot (as WRC's), or a save made by
-  hand near the end. Rin's position was not found in EE RAM yet (five dumps on route_walk2: no clean candidate).
+  hand near the end. Rin's position is in "Autopilot (2026-12-15)" below.
 - Found on the way: one VU1 program ran interpreted (a416a43465acffeb, from the courtyard fight; now recompiled);
   otherwise no warnings and no untranslated code in the logs; the play route's 49 screenshots are
   byte-identical with `GS_THREAD=0` and the default. `--turbo` runs open no sound output, so their underrun count
   says nothing: use `REALTIME=1`.
+
+## Autopilot (2026-12-15)
+
+`AUTOPILOT=1` (with PAD_SCRIPT only; pad.c `autopilot()`, which replaced the dead WRC car autopilot) plays player 1
+after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames> ""`. It needs no suffix.
+- Characters are heap blocks of 0x1800 bytes (+8 size 0x1800, +0xc 0x17a0), found by a RAM scan every 120 frames (every 30
+  while Rin is missing, at once when her block changes);
+  +0x20 the update function (0x00181650 Rin, 0x0019eae0 a guard; one more block, 0x00296500, sits at 0,0,0),
+  +0x64 heading (facing (-sin, -cos) in x z), +0x70 position (y down, ~1 unit = 1 cm), +0xa0 health (float: Rin
+  100, guards 30-35). Mission 1 has 14 guards.
+- Camera: static struct at 0x004fcb90 (+0 eye, +0x20 forward, +0x40 look-at). The left stick is camera-relative:
+  stick angle = wanted heading - camera yaw (lx = sin, ly = -cos); the right stick turns the camera.
+- Behaviour: go for the nearest guard alive; within 220 units (and 200 in height) face it and tap Square (stealth kills from behind
+  happen by themselves). Paths: A* over a 256x256 grid of 50-unit cells (x -3200..+9600, z -9600..+3200 from the
+  start); nothing is known at first. A failed step (Rin backs off 15 frames) is retried with a running jump (X held
+  8 frames from 45 units before the next cell's centre); failing twice it is a wall. A guard 200+ units above or
+  below Rin in its cell is skipped 3600 frames.
+  Steps that fail with a guard within 400 units (and 200 in height) do not count; walled in, the walls within 6
+  cells are forgotten. Guard state is kept by block address; the target changes only for a guard 15% nearer.
+- Result (ap_run8, 60000 frames, ~8 min headless; ap_run9 40000 the same): the 4 guards of the start yard (west,
+  x ~400-900) are down by frame ~13000-15000, Rin at 79-93 health (48-100 in other runs). Then she is shut in: the ground she can reach (start
+  house, west yard, a pocket at ~2600,-9050) has no exit at ground level, and running jumps (Rin rises up to ~240
+  units) do not clear the fences. The
+  other 10 guards stand at y -1000..-1600 east and south. Getting out needs the grappling hook (button not found:
+  Circle, Triangle, L1, L2, R2, D-pad Up tapped or held showed no hook) or a route the owner knows.
+- Limits: one map only (the grid and its walls are set once per run: a run into mission 2 needs a reset); Rin
+  is the first block with her update function (a stale block after a mission retry is not checked).
+- `EE_DUMP_AT=<frame>,<frame>,...` (main.c, debug; frames in ascending order) writes EE RAM to ee_<frame>.bin
+  in the game folder.
 
 ## Next
 

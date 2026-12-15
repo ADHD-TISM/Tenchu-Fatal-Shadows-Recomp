@@ -391,6 +391,14 @@ void check_frame_limit(void) {
         if (at == -2) { const char *e = getenv("LOG_GS_AT"); at = e ? atoll(e) : -1; if (e && strchr(e, ':')) lvl = atoi(strchr(e, ':') + 1); }
         if (at >= 0 && (long long)g_frame == at) { extern int g_log_gs; g_log_gs = lvl; LOG("gs: logging (level %d) from frame %llu\n", lvl, (unsigned long long)g_frame); at = -1; }
     }
+    {   /* EE_DUMP_AT=<frame>,<frame>,... in ascending order (debug, parsed once): EE RAM to ee_<frame>.bin in the
+           working folder (the game folder: the game changes into it) */
+        static u64 at[64]; static int n = -1, k;
+        if (n < 0) { n = 0; const char *e = getenv("EE_DUMP_AT"); while (e && *e && n < 64) { char *x; at[n++] = strtoull(e, &x, 10); e = *x == ',' ? x + 1 : x; if (x == e) break; } }
+        while (k < n && at[k] < g_frame) k++;
+        if (k < n && at[k] == g_frame) { char nm[40]; snprintf(nm, sizeof nm, "ee_%llu.bin", (unsigned long long)g_frame);
+            FILE *f = fopen(nm, "wb"); if (f) { fwrite(ee_ram, 1, sizeof ee_ram, f); fclose(f); } k++; }
+    }
     if (max_frames && g_frame >= max_frames) {
         extern void kernel_dump(void);
         LOG("frame limit reached\n"); kernel_dump(); ipu_stats();
