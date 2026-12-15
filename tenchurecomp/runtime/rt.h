@@ -6,7 +6,10 @@
 extern int g_log_sys, g_log_io, g_turbo;
 extern u64 g_frame;
 
-#define LOG(...) do { fprintf(stderr, __VA_ARGS__); } while (0)
+/* log.c: to stderr, with the user's profile folder written as %USERPROFILE% */
+void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void log_privacy_init(void);
+#define LOG(...) rt_log(__VA_ARGS__)
 
 /* hw.c */
 void hw_init(void);

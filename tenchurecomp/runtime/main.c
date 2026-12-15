@@ -401,6 +401,7 @@ static void rotate_logs(void) {
 }
 
 int main(int argc, char **argv) {
+    log_privacy_init();   /* before anything is logged or another thread starts */
     const char *disc = ".";
     int gs_scale = 2, scale_given = 0;
     for (int i = 1; i < argc; i++) {
