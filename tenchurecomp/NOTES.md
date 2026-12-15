@@ -270,6 +270,21 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
 - ee_eret logs 3 times only (Tenchu's handlers run eret every few frames: 2311 log lines in a
   short session).
 
+## Modern-port items (2026-12-15)
+
+Ported from WRC, Dave Mirra BMX 2 and Mat Hoffman 2 (see `docs/modern-port-status.md`): PlayStation names in our
+menus, version in the window title, Copy log, `skip_intro` through `\BIN\OPE.BIN` (cdvd.c intro_mark, pad.c presses
+Start), `%USERPROFILE%` in the log (log.c), pause on pad unplug, F12 screenshot (screenshot.c), log levels
+(`log_level`, `--log-level`), monitor picker (`monitor`), crash files (`tenchu_crash.txt/.dmp/.ini`).
+
+- Test runs: never run with `..\disc` as the game folder: the game enters it and reads and writes `tenchu.ini`,
+  `tenchu.log` and the memory card there. `sh tools/mkgame.sh <name>` makes `work/<name>/game` (copies of SYSTEM.CNF,
+  the ELF, IOPRP, irx, memcard); run from there with `--image "<path to the .iso>" .`.
+- `PAD_UNPLUG_TEST=<frame>[,<frame>]` fakes a pad in slot 0 that goes (and comes back); `MENU_TEST` keys still reach
+  a menu it opens.
+- `--log-frames` is level 2 now (every timing line and the presents); `log_level = verbose` caps timing lines at 8 a
+  second.
+
 ## Next
 
 - Hand test (the user): window, pad, sound, widescreen.
