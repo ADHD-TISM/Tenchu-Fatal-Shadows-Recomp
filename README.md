@@ -63,6 +63,10 @@ The recomp's menu (Esc, or Select+Start on one pad) names pad buttons as
 PlayStation does, by their place on the pad: on an Xbox pad, Cross is A,
 Circle is B, Square is X, Triangle is Y and Select is Back.
 
+If a player's pad is unplugged (or its battery dies) during play, the game
+pauses in the Esc menu. Plug it back in and choose Resume. A pad nobody used
+for a minute does not pause the game.
+
 The setup puts `SDL3.dll` next to the game. Without it (a build by hand, or a
 failed download), only Xbox-style (XInput) pads work.
 

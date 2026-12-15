@@ -387,6 +387,9 @@ void menu_render(u32 *pix) {
 /* ---- input --------------------------------------------------------------------------- */
 enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK, A_CLEAR };
 static int keyq[16], nkeys;
+static int arrow_fresh[4];   /* this menu saw a fresh press of that arrow: only then does holding it repeat (a key held
+                                in play when the menu opened by itself, a pad unplugged, must not scroll the rows) */
+static int unplug_open;      /* pad.c asked for this opening: actions wait 300 ms */
 
 /* from the window procedure: 1 = the menu took the key */
 int menu_on_key(WPARAM vk, LPARAM l) {
@@ -396,6 +399,10 @@ int menu_on_key(WPARAM vk, LPARAM l) {
         return 0;
     }
     if (repeat && (vk == VK_ESCAPE || vk == VK_RETURN || vk == VK_SPACE || vk == VK_BACK)) return 1;   /* arrows repeat */
+    if (vk >= VK_LEFT && vk <= VK_DOWN) {   /* VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN are 0x25..0x28 */
+        if (!repeat) arrow_fresh[vk - VK_LEFT] = 1;
+        else if (!arrow_fresh[vk - VK_LEFT]) return 1;
+    }
     int a = vk == VK_UP ? A_UP : vk == VK_DOWN ? A_DOWN : vk == VK_LEFT ? A_LEFT : vk == VK_RIGHT ? A_RIGHT :
             vk == VK_RETURN || vk == VK_SPACE ? A_OK : vk == VK_ESCAPE || vk == VK_BACK ? A_BACK : vk == VK_DELETE ? A_CLEAR : A_NONE;
     if (a != A_NONE && nkeys < 16) keyq[nkeys++] = a;
@@ -516,6 +523,8 @@ static void run_menu(void) {
     g_menu_open = 1;
     pad_rumble_stop();
     sel = IT_RESUME; exit_armed = 0; copylog_state = 0; nkeys = 0; page = 0; capture = 0;
+    memset(arrow_fresh, 0, sizeof arrow_fresh); rep_armed = 0;
+    DWORD quiet_until = unplug_open ? GetTickCount() + 300 : 0; unplug_open = 0;
     /* dirty marks are kept: a save that failed at the last close is tried again (Codex) */
     snapshot();                             /* the panel is ready before it shows */
     g_menu_visible = 1;
@@ -527,13 +536,17 @@ static void run_menu(void) {
         int act[24], n = 0;
         for (int k = 0; k < nkeys && n < 24; k++) act[n++] = keyq[k];
         nkeys = 0;
-        if (ntest > 0) { int t = test_next(); if (t != A_NONE && n < 24) act[n++] = t; }
+        int quiet = quiet_until && (int)(GetTickCount() - quiet_until) < 0;   /* opened by an unplugged pad: input in flight is not for the menu */
+        if (!quiet) quiet_until = 0;
+        if (quiet) n = 0;
+        if (!quiet && ntest > 0) { int t = test_next(); if (t != A_NONE && n < 24) act[n++] = t; }   /* MENU_TEST */
         if (capture) {   /* binding: only Esc (keyboard) cancels; pad input goes to the binding */
             for (int k = 0; k < n; k++) if (act[k] == A_BACK) { capture = 0; LOG("menu: binding cancelled\n"); }
             if (capture) capture_step();
             pad_prev = pad_prev == 0xffff ? 0xffff : pad_menu_buttons();
             n = 0;
         } else n += pad_actions(act + n, 24 - n);
+        if (quiet) n = 0;
         if (page == 2) {
             for (int k = 0; k < n; k++) if (act[k] == A_OK || act[k] == A_BACK) { page = 0; break; }
             n = 0;
@@ -578,6 +591,7 @@ static void run_menu(void) {
     while (held_any() && GetTickCount() - t0 < 1500) { gsgl_pump(); gs_present_again(); Sleep(16); }
     nkeys = 0;
     g_pace_restart = 1;                     /* the pause is not a slow frame */
+    { void pad_menu_closed(void); pad_menu_closed(); }   /* a pad plugged back in during the pause works at once */
     g_menu_open = 0;
     LOG("menu: closed%s\n", saved ? ", settings saved" : "");
 }
@@ -606,6 +620,9 @@ static int test_next(void) {
     if (test_pos >= ntest || ++pass % 4) return A_NONE;
     return test_keys[test_pos++];
 }
+
+/* pad.c: a player's gamepad was disconnected: open the menu at the next vblank (EE thread, as pad.c) */
+void menu_request_open(void) { open_request = 1; unplug_open = 1; }
 
 /* every vblank, on the EE thread (kernel.c) */
 void menu_vsync(void) {

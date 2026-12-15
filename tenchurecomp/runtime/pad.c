@@ -65,17 +65,67 @@ static void xi_load(void);
 static u16 rumble_now[4];               /* last motor values sent per XInput slot: large << 8 | small */
 #define RUMBLE_UNKNOWN 0xffff           /* not delivered: the game never makes it (small is 0/1) */
 static int xi_present[4];               /* the slot's last reads found a pad */
+/* PAD_UNPLUG_TEST=<frame>[,<frame>] (tests, as PAD_SCRIPT; read once): instead of the real pads, slot 0 holds a
+   resting pad until the first frame and again from the second, and slots 1-3 are empty. From BMX 2 (0b7657a). */
+static int ut_on = -1; static u64 ut_gone, ut_back;
+static DWORD pad_get(DWORD idx, xi_state *x) {
+    if (ut_on < 0) {
+        const char *e = getenv("PAD_UNPLUG_TEST"); char *p = NULL;
+        ut_on = e && *e >= '0' && *e <= '9';
+        if (ut_on) {
+            ut_gone = strtoull(e, &p, 10); ut_back = *p == ',' ? strtoull(p + 1, NULL, 10) : 0;
+            LOG("pad: PAD_UNPLUG_TEST: a test pad in slot 0, gone at frame %llu, back at %llu\n",
+                (unsigned long long)ut_gone, (unsigned long long)ut_back);
+        }
+    }
+    if (!ut_on) return xi_get(idx, x);
+    if (idx != 0 || (g_frame >= ut_gone && (!ut_back || g_frame < ut_back))) return 1167;   /* not connected */
+    memset(x, 0, sizeof *x);
+    return 0;
+}
+static u64 retry_at[4]; static int misses[4];
+static u64 last_active[4];   /* the frame (+1) the slot's pad last had a button down or a stick or trigger moved */
+static int pad_active(const xi_state *x) {
+    return x->g.buttons || x->g.lt > 30 || x->g.rt > 30 || abs(x->g.lx) > 7849 || abs(x->g.ly) > 7849 ||
+           abs(x->g.rx) > 8689 || abs(x->g.ry) > 8689;
+}
+/* menu.c, when the menu closes: the game's frames did not advance while it was open, so a slot that went empty
+   before it would wait out its retry delay after Resume; read every slot again now (misses kept: an empty slot
+   is read once, not 3 times on one frame) */
+static int player_slot(int port);
+void pad_menu_closed(void) {
+    for (int i = 0; i < 4; i++) {
+        retry_at[i] = 0;
+        /* a slot the settings no longer read keeps its marks: forget its use, or turning it back on in a later
+           pause would pause again for a pad lost meanwhile */
+        if (!g_cfg.gamepad || (i != player_slot(0) && i != player_slot(1))) last_active[i] = 0;
+    }
+}
+/* xi_read reads only the players' own slots (read_host), so a slot lost here is a player's pad */
 static int xi_read(DWORD idx, xi_state *x) {
-    static u64 retry_at[4]; static int misses[4];
     if (!xi_tried) xi_load();
     if (!xi_get || idx > 3 || g_frame < retry_at[idx]) return 0;
-    if (xi_get(idx, x) == 0) {
-        if (!xi_present[idx]) LOG("pad: controller found in XInput slot %lu at frame %llu\n", (unsigned long)idx, (unsigned long long)g_frame);
-        misses[idx] = 0; xi_present[idx] = 1; return 1;
+    if (pad_get(idx, x) == 0) {
+        if (!xi_present[idx]) { LOG("pad: controller found in XInput slot %lu at frame %llu\n", (unsigned long)idx, (unsigned long long)g_frame); last_active[idx] = 0; }   /* maybe another pad: not used yet */
+        misses[idx] = 0; xi_present[idx] = 1;
+        if (pad_active(x) || ut_on > 0) last_active[idx] = g_frame + 1;   /* the test pad counts as in use */
+        return 1;
     }
     /* a connected pad that misses one read (a wireless blip) is retried next frame;
        only after 3 misses in a row is the slot treated as empty */
-    if (++misses[idx] >= 3) { retry_at[idx] = g_frame + 60; rumble_now[idx] = RUMBLE_UNKNOWN; if (xi_present[idx]) LOG("pad: controller in XInput slot %lu lost at frame %llu\n", (unsigned long)idx, (unsigned long long)g_frame); xi_present[idx] = 0; }   /* resend vibration on replug */
+    if (++misses[idx] >= 3) {
+        retry_at[idx] = g_frame + 60; rumble_now[idx] = RUMBLE_UNKNOWN;   /* resend vibration on replug */
+        if (xi_present[idx]) {
+            LOG("pad: controller in XInput slot %lu lost at frame %llu\n", (unsigned long)idx, (unsigned long long)g_frame);
+            /* a pad used in the last minute: pause in the menu, as consoles do. An idle pad that switches
+               itself off (an unused second pad) does not pause the game. */
+            if (last_active[idx] && g_frame + 1 - last_active[idx] < 3600) {
+                LOG("pad: the gamepad in slot %lu was disconnected: the game pauses\n", (unsigned long)idx);
+                void menu_request_open(void); menu_request_open();
+            }
+        }
+        xi_present[idx] = 0;
+    }
     return 0;
 }
 
@@ -114,7 +164,7 @@ static void rumble_send(int idx, u16 v) {
     if (idx < 0 || idx > 3 || rumble_now[idx] == v || g_frame < rumble_retry[idx]) return;
     if (xi_set && !xi_present[idx]) return;   /* no pad there: sent when one is read again */
     if (g_log_pad) LOG("pad: rumble slot %d large %u small %u at frame %llu\n", idx, v >> 8, (v & 0xff) != 0, (unsigned long long)g_frame);
-    if (!xi_set) { rumble_now[idx] = v; return; }
+    if (!xi_set || ut_on > 0) { rumble_now[idx] = v; return; }   /* PAD_UNPLUG_TEST: the test pad has no motors */
     xi_vibration vib = { (WORD)((v >> 8) * 257), (WORD)((v & 0xff) ? 0xffff : 0) };
     /* only a delivered value is remembered; a failed one (no pad, a wireless
        blip) leaves the slot unknown, so the next value, a stop included, is
@@ -150,16 +200,16 @@ int pad_menu_buttons2(int b2[2]) {
     /* only slots pad_vsync found a pad in (it keeps the miss count); while the
        game is paused g_frame stands still, so an empty slot is tried once a
        second by the clock instead */
-    static DWORD retry_at[4]; static unsigned char waiting[4]; DWORD t = GetTickCount();
+    static DWORD menu_retry_at[4]; static unsigned char waiting[4]; DWORD t = GetTickCount();
     for (int k = 0; k < 2; k++) {
         int s = slot[k];
         if (s < 0) continue;
         /* paused: a slot whose read failed waits a second (the difference is only taken
            while waiting, 1 s from the failure, so the 49.7-day tick wrap cannot block it) */
-        if (g_menu_open ? waiting[s] && (int)(t - retry_at[s]) < 0 : !xi_present[s]) continue;
+        if (g_menu_open ? waiting[s] && (int)(t - menu_retry_at[s]) < 0 : !xi_present[s]) continue;
         xi_state x;
-        if (xi_get((DWORD)s, &x) == 0) { b2[k] = x.g.buttons; waiting[s] = 0; }
-        else { waiting[s] = 1; retry_at[s] = t + 1000; }
+        if (pad_get((DWORD)s, &x) == 0) { b2[k] = x.g.buttons; waiting[s] = 0; }
+        else { waiting[s] = 1; menu_retry_at[s] = t + 1000; }
     }
     return b2[0] | b2[1];
 }
@@ -622,7 +672,7 @@ int pad_capture(void) {
     for (int k = 0; k < 2; k++) {
         if (slot[k] < 0) continue;
         xi_state x;
-        if (xi_get((DWORD)slot[k], &x) != 0) continue;
+        if (pad_get((DWORD)slot[k], &x) != 0) continue;
         u8 v[PS_N]; pad_sources(&x, v);
         for (int k = 1; k < PS_N; k++) {
             int need = (k == PS_LT || k == PS_RT) ? 160 : k >= PS_LSU ? 129 : 1;   /* sticks: ~62% of travel (rescaled) */
@@ -643,7 +693,7 @@ int pad_owned_active(void) {
     for (int k = 0; k < 2; k++) {
         if (slot[k] < 0) continue;
         xi_state x;
-        if (xi_get((DWORD)slot[k], &x) != 0) continue;
+        if (pad_get((DWORD)slot[k], &x) != 0) continue;
         u8 v[PS_N]; pad_sources(&x, v);
         for (int s = 1; s < PS_N; s++) if (v[s] >= press_threshold(s)) return 1;
     }
