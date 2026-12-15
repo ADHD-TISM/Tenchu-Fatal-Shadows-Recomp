@@ -15,7 +15,7 @@ enum { CFG_UP, CFG_DOWN, CFG_LEFT, CFG_RIGHT, CFG_START, CFG_SELECT, CFG_CROSS, 
 enum { PS_NONE, PS_A, PS_B, PS_X, PS_Y, PS_LB, PS_RB, PS_LT, PS_RT, PS_BACK, PS_START, PS_LS, PS_RS,
        PS_DUP, PS_DDOWN, PS_DLEFT, PS_DRIGHT, PS_LSU, PS_LSD, PS_LSL, PS_LSR, PS_RSU, PS_RSD, PS_RSL, PS_RSR, PS_N };
 const char *cfg_source_name(int s);     /* ini name: "a", "lt", "lstick_up", "none" */
-const char *cfg_source_label(int s);    /* menu text: "A", "LT", "Left stick up" */
+const char *cfg_source_label(int s);    /* menu text: "Cross", "L2", "Left stick up" */
 const char *cfg_control_label(int b);   /* menu text of a PS2 control: "Cross", "Left stick up" */
 const char *cfg_pad_key(int b);         /* "pad_cross" */
 void cfg_pad_defaults(void);

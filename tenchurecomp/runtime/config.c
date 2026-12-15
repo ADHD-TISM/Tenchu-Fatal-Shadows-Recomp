@@ -39,7 +39,9 @@ static const char *const src_name[PS_N] = {
     "rstick_up", "rstick_down", "rstick_left", "rstick_right",
 };
 static const char *const src_label[PS_N] = {
-    "-", "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start", "Left stick click", "Right stick click",
+    /* shown with PlayStation names, as the game and its manual name them: by the button's place, so an
+       Xbox A is Cross and a Switch B is Cross */
+    "-", "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "Select", "Start", "L3", "R3",
     "D-pad up", "D-pad down", "D-pad left", "D-pad right",
     "Left stick up", "Left stick down", "Left stick left", "Left stick right",
     "Right stick up", "Right stick down", "Right stick left", "Right stick right",

@@ -1,4 +1,4 @@
-/* In-game menu: Esc (keyboard) or Back+Start (gamepad) pauses the game and
+/* In-game menu: Esc (keyboard) or Select+Start (gamepad) pauses the game and
  * shows settings and Exit over the picture.
  *
  * The menu runs on the EE thread at a vblank (menu_vsync, from kernel.c): the
@@ -256,7 +256,7 @@ void menu_render(u32 *pix) {
         }
         SetTextColor(mdc, RGB(150, 155, 165));
         RECT fr = { 32, h - 56, w - 32, h - 16 };
-        DrawTextA(mdc, "Enter/A or Esc/B: back", -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextA(mdc, "Enter/Cross or Esc/Circle: back", -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         DeleteObject(bg); DeleteObject(hi);
         GdiFlush();
         for (int k = 0; k < w * h; k++) {
@@ -266,7 +266,7 @@ void menu_render(u32 *pix) {
         menu_dump(pix, w, h);
         return;
     }
-    if (sn.page) {   /* two columns: PS2 control on the left of each, its Xbox input on the right */
+    if (sn.page) {   /* two columns: PS2 control on the left of each, its pad input on the right */
         int cw = (w - 40) / 2;
         for (int i = 0; i < RM_N; i++) {
             int x0 = 20 + (i / RM_ROWS) * cw, y = 96 + (i % RM_ROWS) * ROW;
@@ -282,8 +282,8 @@ void menu_render(u32 *pix) {
         }
         SelectObject(mdc, f_small); SetTextColor(mdc, RGB(150, 155, 165));
         RECT fr = { 32, h - 56, w - 32, h - 16 };
-        DrawTextA(mdc, sn.capture ? "Press the Xbox button, trigger or stick direction to use    Esc: cancel"
-                                  : "Enter/A: rebind    Y/Delete: clear    Esc/B: back", -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextA(mdc, sn.capture ? "Press the pad button, trigger or stick direction to use    Esc: cancel"
+                                  : "Enter/Cross: rebind    Triangle/Delete: clear    Esc/Circle: back", -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         DeleteObject(bg); DeleteObject(hi);
         GdiFlush();
         for (int k = 0; k < w * h; k++) {
@@ -317,7 +317,7 @@ void menu_render(u32 *pix) {
     }
     SelectObject(mdc, f_small); SetTextColor(mdc, RGB(150, 155, 165));
     RECT fr = { 32, h - 56, w - 32, h - 16 };
-    DrawTextA(mdc, "Up/Down: choose    Left/Right: change    Enter/A: select    Esc/B: resume", -1, &fr,
+    DrawTextA(mdc, "Up/Down: pick  Left/Right: change  Enter/Cross: select  Esc/Circle: resume", -1, &fr,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     DeleteObject(bg); DeleteObject(hi);
     GdiFlush();
