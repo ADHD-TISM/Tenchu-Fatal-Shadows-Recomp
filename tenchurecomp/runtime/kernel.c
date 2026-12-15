@@ -162,6 +162,21 @@ static void dispatch_interrupts(void) {
  * over 16.7 ms is a dropped frame on screen and an audio underrun.
  * --log-frames logs each frame over 17 ms; the exit report counts them. */
 int g_log_frames;
+/* log_level verbose (g_log_frames 1): at most 8 frame-timing lines a second, from any thread, so slow play (when a
+   bug report is made) does not flood the log; the lines left out are counted in the next second's first line.
+   --log-frames (2) logs them all. */
+int log_frames_ok(void) {
+    if (g_log_frames >= 2) return 1;
+    static volatile LONG sec, n, dropped;
+    LONG now = (LONG)(GetTickCount() / 1000);
+    if (InterlockedExchange(&sec, now) != now) {
+        LONG d = InterlockedExchange(&dropped, 0); InterlockedExchange(&n, 0);
+        if (d) LOG("frames: %ld more timing lines in the last second(s) not logged\n", (long)d);
+    }
+    if (InterlockedIncrement(&n) <= 8) return 1;
+    InterlockedIncrement(&dropped);
+    return 0;
+}
 static u64 fr_n, fr_17, fr_25, fr_50; static double fr_worst[8]; static u64 fr_worst_at[8];
 static u64 fr_late_n; static double fr_late_ms;   /* after STATS_FROM: EE work time */
 static void frame_report(void) {
@@ -183,7 +198,7 @@ static void frame_stat(double ms) {
         for (int j = 7; j > k; j--) { fr_worst[j] = fr_worst[j - 1]; fr_worst_at[j] = fr_worst_at[j - 1]; }
         fr_worst[k] = ms; fr_worst_at[k] = g_frame; break;
     }
-    if (g_log_frames && ms > 17) LOG("frames: frame %llu took %.1f ms\n", (unsigned long long)g_frame, ms);
+    if (g_log_frames && ms > 17 && log_frames_ok()) LOG("frames: frame %llu took %.1f ms\n", (unsigned long long)g_frame, ms);
     {   /* a slow frame explains itself in wrc.log (20 at most): where its time went */
         extern volatile u64 g_ee_gs_wait_ticks, g_cd_read_ticks; extern double vkd_pipe_ms(void); extern int g_vkdev;
         static u64 w0, c0; static double p0; static int nslow;
@@ -201,7 +216,8 @@ static void frame_stat(double ms) {
 int g_pace_restart;   /* menu.c: the game was paused; the next frame is not timed */
 static void pace(void) {
     static LARGE_INTEGER done; static int have;
-    if (g_pace_restart) { g_pace_restart = 0; have = 0; }
+    int restarted = 0;   /* after a pause: the time since the last frame is not a pace gap either */
+    if (g_pace_restart) { g_pace_restart = 0; have = 0; restarted = 1; }
     extern int gsgl_vsync_paced(void); extern double gsgl_swap_wait_ms(void);
     LARGE_INTEGER now; QueryPerformanceCounter(&now);
     int vs = gsgl_vsync_paced();
@@ -227,9 +243,9 @@ static void pace(void) {
     } else perf_last = now;                         /* far behind (load, debugger): start again from now */
     static LARGE_INTEGER prev_done;
     QueryPerformanceCounter(&done);
-    if (g_log_frames && prev_done.QuadPart) {
+    if (g_log_frames && prev_done.QuadPart && !restarted) {
         double ms = (double)(done.QuadPart - prev_done.QuadPart) * 1000.0 / perf_freq.QuadPart;
-        if (ms > 20) LOG("frames: pace gap %.1f ms at frame %llu (slept %lu, late by %.1f)\n", ms, (unsigned long long)g_frame,
+        if (ms > 20 && log_frames_ok()) LOG("frames: pace gap %.1f ms at frame %llu (slept %lu, late by %.1f)\n", ms, (unsigned long long)g_frame,
                          (unsigned long)slept, (double)(now.QuadPart - perf_last.QuadPart) * 1000.0 / perf_freq.QuadPart);
     }
     prev_done = done;

@@ -85,6 +85,11 @@ menu, "Copy log" puts this run's log (its last 1 MB) on the clipboard and
 "Open log folder" shows the files. Your user folder is written as
 `%USERPROFILE%`; folders outside it show as they are.
 
+For a bug report, set "Log detail" to Verbose (`log_level = verbose` in
+`tenchu.ini`), play until the problem shows, then attach `tenchu.log` ("Open
+log folder"); Copy log holds only the last 1 MB. Set it back to Normal
+afterwards.
+
 ## Building (developers)
 
 Tools: Git Bash, Python 3, and clang (llvm-mingw).

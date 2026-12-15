@@ -216,6 +216,7 @@ static void set_fullscreen(HWND h, int on) {
 }
 
 int menu_on_key(WPARAM vk, LPARAM l); int menu_save_pending(void);
+int log_frames_ok(void);   /* kernel.c: log_level verbose keeps frame-timing lines to a few a second */
 extern volatile LONG g_shot_request; void screenshot_save(u32 *pix, int w, int h, int bgra, int flip);
 static volatile int close_pending;   /* WM_CLOSE seen; gsgl_pump acts on it */
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -2036,7 +2037,7 @@ static void ftimes_before_swap(u64 now) {
     double busy = qpc_ms(now - ft_last_swap_end - (g_gst_idle_ticks - ft_idle_at_swap));
     ft_nb++; ft_busy_sum += busy;
     if (busy > 12) ft_busy12++; if (busy > 16) ft_busy16++; if (busy > ft_busy_max) ft_busy_max = busy;
-    if (g_log_frames && busy > 16) LOG("frames: graphics thread busy %.1f ms at frame %llu\n", busy, (unsigned long long)g_frame);
+    if (g_log_frames && busy > 16 && log_frames_ok()) LOG("frames: graphics thread busy %.1f ms at frame %llu\n", busy, (unsigned long long)g_frame);
 }
 static u64 ft_cyc0, ft_cyc1, ft_cyc_frames, ft_vcyc0, ft_vcyc1, ft_wall0, ft_wall1;   /* graphics thread CPU cycles (QueryThreadCycleTime) from frame 6500 */
 static void ftimes_after_swap(u64 t0, u64 t1) {
@@ -2056,7 +2057,7 @@ static void ftimes_after_swap(u64 t0, u64 t1) {
         if (g_frame >= 600) {
             ft_n++; ft_gpu_sum += g;
             if (g > 12) ft_gpu12++; if (g > 16) ft_gpu16++; if (g > ft_gpu_max) ft_gpu_max = g;
-            if (g_log_frames && g > 16) LOG("frames: GPU %.1f ms for a frame before %llu\n", g, (unsigned long long)g_frame);
+            if (g_log_frames && g > 16 && log_frames_ok()) LOG("frames: GPU %.1f ms for a frame before %llu\n", g, (unsigned long long)g_frame);
         }
     }
     glBeginQuery(GL_TIME_ELAPSED, fq_ids[fq_n & 3]); fq_open = 1; fq_n++;
@@ -2249,7 +2250,7 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
         else if (have_last > 0 && g_frame > 60) {
             double gap = (double)(t1.QuadPart - last.QuadPart) * 1000.0 / fq.QuadPart;
             n_presents++;
-            if (gap > 20) { n_present_gaps++; if (g_frame > 6600) n_present_gaps_late++; extern int g_log_frames; if (g_log_frames) LOG("frames: present gap %.1f ms at frame %llu\n", gap, (unsigned long long)g_frame); }
+            if (gap > 20) { n_present_gaps++; if (g_frame > 6600) n_present_gaps_late++; extern int g_log_frames; if (g_log_frames && log_frames_ok()) LOG("frames: present gap %.1f ms at frame %llu\n", gap, (unsigned long long)g_frame); }
             if (gap > present_gap_max && g_frame > 6600) present_gap_max = gap;
         }
         if (!menu) have_last = 1;
@@ -2377,7 +2378,7 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
             if (gap > 20) {
                 n_present_gaps++; if (g_frame > 6600) n_present_gaps_late++;
                 extern int g_log_frames;
-                if (g_log_frames) LOG("frames: present gap %.1f ms at frame %llu\n", gap, (unsigned long long)g_frame);
+                if (g_log_frames && log_frames_ok()) LOG("frames: present gap %.1f ms at frame %llu\n", gap, (unsigned long long)g_frame);
             }
             if (gap > present_gap_max && g_frame > 6600) present_gap_max = gap;
         }

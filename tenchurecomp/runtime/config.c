@@ -145,6 +145,13 @@ static void set(const char *k, char *v, int line) {
     else if (!_stricmp(k, "volume")) { char e[32]; int n;   /* spu2.c reads SPU_VOLUME */
                                        if (number(v, 0, 100, &n) && !getenv("SPU_VOLUME")) { snprintf(e, sizeof e, "SPU_VOLUME=%d", n); _putenv(e); } }
     else if (!_stricmp(k, "gs_thread")) g_gs_thread_cfg = as_bool(v);
+    else if (!_stricmp(k, "log_level")) {   /* normal | verbose (main.c turns on the card, pad and frame logs) */
+        if (!_stricmp(v, "verbose")) g_cfg.log_verbose = 1;
+        else {
+            g_cfg.log_verbose = 0;
+            if (_stricmp(v, "normal")) LOG("tenchu.ini line %d: log_level \"%s\" read as normal (normal or verbose)\n", line, v);
+        }
+    }
     else if (!_stricmp(k, "gamepad")) g_cfg.gamepad = as_bool(v);
     else if (!_stricmp(k, "deadzone")) { if (!_stricmp(v, "default")) g_cfg.deadzone = -1; else number(v, 0, 50, &g_cfg.deadzone); }
     else if (!_stricmp(k, "widescreen")) g_cfg.widescreen = !_stricmp(v, "21:9") ? WS_21_9 : !_stricmp(v, "32:9") ? WS_32_9

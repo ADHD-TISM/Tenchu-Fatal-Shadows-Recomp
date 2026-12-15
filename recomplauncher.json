@@ -562,6 +562,29 @@
       }
     },
     {
+      "id": "log_level",
+      "label": "Log detail",
+      "group": "Game",
+      "help": "Verbose adds memory card, gamepad and frame-timing lines to the game's log, for a bug report (about 1 MB an hour, up to about 3 MB an hour when the game runs slowly). Set it back to Normal afterwards.",
+      "choices": [
+        {
+          "label": "Normal",
+          "set": {
+            "log_level": "normal"
+          }
+        },
+        {
+          "label": "Verbose",
+          "set": {
+            "log_level": "verbose"
+          }
+        }
+      ],
+      "defaults": {
+        "log_level": "normal"
+      }
+    },
+    {
       "id": "keys",
       "label": "Keyboard",
       "group": "Controls",

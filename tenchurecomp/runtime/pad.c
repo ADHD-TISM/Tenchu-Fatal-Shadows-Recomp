@@ -223,7 +223,11 @@ static u16 rumble_read(int port) {
     u32 c0 = ir32(a), c1 = ir32(a + 32);
     if (g_log_pad) {
         static u32 seen[2];
-        if (c0 + c1 != seen[port]) { seen[port] = c0 + c1; LOG("pad: act block for player %d: counters %u %u\n", port + 1, c0, c1); }
+        static int nlog;   /* the game may write its motor block every frame: the first 50 changes only */
+        if (c0 + c1 != seen[port]) {
+            seen[port] = c0 + c1;
+            if (nlog < 50 && ++nlog) LOG("pad: act block for player %d: counters %u %u%s\n", port + 1, c0, c1, nlog == 50 ? " (no more of these lines)" : "");
+        }
     }
     u32 half = (s32)(c1 - c0) > 0 ? a + 32 : a;   /* the larger counter is the newer block */
     u8 d[6]; for (int k = 0; k < 6; k++) d[k] = ir8(half + 12 + k);

@@ -42,6 +42,7 @@ typedef struct {
     int stretch;            /* 1 = fill the window instead of 4:3 */
     int filter;             /* FILTER_*: how the picture is scaled to the window */
     int scaled_2d;          /* layers_2d = scaled: menus, HUD and movies at the 3D resolution too (default: 1x) */
+    int log_verbose;        /* tenchu.ini log_level: 0 normal, 1 verbose (memory card, pads, frame timing; main.c) */
     int frame_limit;        /* 0 = run as fast as possible */
     int vsync;              /* 1 = present in step with a 60/120 Hz display (gs_gl.c choose_vsync) */
     int vulkan;             /* renderer = vulkan: the Vulkan back end draws (gs_vk.c; GS_RENDERER=vulkan does the same) */
