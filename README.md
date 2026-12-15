@@ -38,8 +38,9 @@ Checked by hand once, and with scripted runs:
   a guard, "Mission Failed" and its menu. Textures, the HUD and the depth fog
   draw right.
 - 60 fps in real time in the level, on a fast PC.
-- Keyboard and gamepads (Xbox-style; PlayStation, Switch and others through
-  SDL 3, which the setup step downloads).
+- Keyboard and gamepads (Xbox, PlayStation, Switch and others through SDL 3,
+  which the setup step downloads), with vibration, a dead zone setting and
+  button remapping. See "Gamepads" below.
 - Widescreen 16:9, 21:9 and 32:9: a wider 3D view; menus and story pages keep
   their 4:3 shape. The in-game HUD stretches.
 - Internal resolution up to 8x, picture filters (FSR 1 among them), windowed or
@@ -47,6 +48,22 @@ Checked by hand once, and with scripted runs:
 
 Not checked yet: anything past the first fight of mission 1, the other
 missions and characters, cut scenes in the levels, two-player modes.
+
+## Gamepads
+
+PlayStation pads (DualShock 4, DualSense) should work but are untested; please
+report. Switch pads are untested too. Use the
+[controller report](https://github.com/ADHD-TISM/Tenchu-Fatal-Shadows-Recomp/issues/new?template=controller-report.yml)
+and attach `tenchu.log` ("Open log folder" in the Esc menu).
+
+The recomp's menu (Esc, or Select+Start on one pad) names pad buttons as
+PlayStation does, by their place on the pad: on an Xbox pad, Cross is A,
+Circle is B, Square is X, Triangle is Y and Select is Back.
+
+The setup puts `SDL3.dll` next to the game. Without it (a build by hand, or a
+failed download), only Xbox-style (XInput) pads work.
+
+If a pad acts wrong when launched from Steam, turn off Steam Input for the game.
 
 ## Building (developers)
 

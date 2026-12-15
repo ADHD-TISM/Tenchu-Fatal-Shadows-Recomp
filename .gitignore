@@ -4,6 +4,7 @@
 # logs, screenshots.
 /*
 !/.gitignore
+!/.github/
 !/README.md
 !/LICENSE
 !/tenchurecomp/

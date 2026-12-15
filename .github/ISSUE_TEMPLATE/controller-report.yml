@@ -1,0 +1,56 @@
+name: Controller report
+description: Tell us how your gamepad works with the game.
+title: "Controller: "
+body:
+  - type: input
+    id: pad
+    attributes:
+      label: Gamepad model
+      placeholder: "DualSense, DualShock 4, Xbox Series, Switch Pro, ..."
+    validations:
+      required: true
+  - type: dropdown
+    id: link
+    attributes:
+      label: Connection
+      options:
+        - USB cable
+        - Bluetooth
+        - Wireless receiver
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Game version
+      description: 'Shown in the pause menu under "About".'
+      placeholder: "v0.1.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: works
+    attributes:
+      label: Does it work?
+      options:
+        - "Yes"
+        - "No"
+    validations:
+      required: true
+  - type: textarea
+    id: failed
+    attributes:
+      label: What worked and what did not
+      description: "Which buttons, sticks or vibration worked, and which did not."
+  - type: dropdown
+    id: steam
+    attributes:
+      label: Was the game started from Steam?
+      options:
+        - "No"
+        - "Yes, with Steam Input on"
+        - "Yes, with Steam Input off"
+  - type: textarea
+    id: log
+    attributes:
+      label: tenchu.log
+      description: 'Drag the file here. In the game, press Esc and choose "Open log folder" to find it.'
