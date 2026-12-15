@@ -65,6 +65,13 @@ failed download), only Xbox-style (XInput) pads work.
 
 If a pad acts wrong when launched from Steam, turn off Steam Input for the game.
 
+## Logs and bug reports
+
+The game writes `tenchu.log` in its folder and keeps the last 10. In the Esc
+menu, "Copy log" puts this run's log (its last 1 MB) on the clipboard and
+"Open log folder" shows the files. Your user folder is written as
+`%USERPROFILE%`; folders outside it show as they are.
+
 ## Building (developers)
 
 Tools: Git Bash, Python 3, and clang (llvm-mingw).

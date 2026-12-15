@@ -38,10 +38,10 @@ static volatile int open_request;
 
 /* ---- items ---------------------------------------------------------------------- */
 enum { IT_RESUME, IT_HDR_DISPLAY, IT_WIDE, IT_ASPECT, IT_FILTER, IT_FULL, IT_VSYNC, IT_SCALE, IT_2D, IT_SKIP,
-       IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD2, IT_REMAP, IT_LOGS, IT_ABOUT, IT_EXIT, IT_N };
+       IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD2, IT_REMAP, IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_EXIT, IT_N };
 static const char *const label[IT_N] = {
     "Resume", "Display", "Widescreen", "Picture shape", "Filter", "Fullscreen", "Vsync", "3D resolution", "Menus and HUD", "Skip intro movie",
-    "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 2 pad", "Remap controller", "Open log folder", "About", "Exit game",
+    "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 2 pad", "Remap controller", "Open log folder", "Copy log", "About", "Exit game",
 };
 
 /* the remap page: Back, Reset, then one row per PS2 control in two columns */
@@ -85,6 +85,60 @@ static void open_log_folder(void) {
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     LOG("menu: opened the log folder\n");
 }
+/* UTF-8 text onto the clipboard as Unicode text; 1 = done */
+static int clipboard_set(const char *utf8) {
+    int wn = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+    if (wn <= 0) return 0;
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (size_t)wn * sizeof(wchar_t));
+    if (!g) return 0;
+    wchar_t *w = GlobalLock(g);
+    if (!w) { GlobalFree(g); return 0; }
+    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, wn);
+    GlobalUnlock(g);
+    /* clipboard history and other programs hold the clipboard for a moment after each change: try a few times */
+    int open = 0;
+    for (int k = 0; k < 5 && !(open = OpenClipboard(NULL)); k++) Sleep(10);
+    if (!open) { GlobalFree(g); return 0; }
+    int ok = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, g) != NULL;
+    CloseClipboard();
+    if (!ok) GlobalFree(g);   /* the clipboard owns it only once SetClipboardData took it */
+    return ok;
+}
+/* Copy log: the end of this run's log (tenchu.log in the game folder, the current directory), 1 MB at most from a
+   line start, onto the clipboard for a bug report. The user's profile folder is already written as %USERPROFILE%
+   there (log.c). From the Mat Hoffman 2 runtime. 1 copied, -1 no log file, -2 could not copy, -3 empty */
+static int copylog_state;
+static int copy_log(void) {
+    HANDLE h = CreateFileA("tenchu.log", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    LARGE_INTEGER sz; const LONGLONG cap = 1LL << 20;
+    if (!GetFileSizeEx(h, &sz)) { CloseHandle(h); return -2; }
+    int cut = sz.QuadPart > cap;
+    LONGLONG from = cut ? sz.QuadPart - cap - 1 : 0;   /* one byte more: is the cut at a line start? */
+    DWORD want = (DWORD)(sz.QuadPart - from), got = 0;
+    char *buf = malloc((size_t)want + 1);
+    LARGE_INTEGER at; at.QuadPart = from;
+    int ok = buf && SetFilePointerEx(h, at, NULL, FILE_BEGIN) && ReadFile(h, buf, want, &got, NULL);
+    CloseHandle(h);
+    if (!ok || (cut && got == 0)) { free(buf); return -2; }   /* nothing put on the clipboard */
+    for (DWORD k = 0; k < got; k++) if (!buf[k]) buf[k] = ' ';   /* a NUL would end the text early */
+    buf[got] = 0;
+    char *s = buf;
+    if (cut) {   /* start at a whole line: right after the cut if it is a line start, else after the next newline */
+        s = buf + 1;
+        if (got && buf[0] != '\n') {
+            char *nl = strchr(s, '\n');
+            if (nl) s = nl + 1;
+            else while (*s && ((unsigned char)*s & 0xc0) == 0x80) s++;   /* one long line: not mid-character */
+        }
+    }
+    if (!*s) { free(buf); return -3; }                 /* nothing to copy: the clipboard is left as it is */
+    ok = clipboard_set(s);
+    LOG("menu: log %s (%u bytes)\n", ok ? "copied to the clipboard" : "could not be copied", (unsigned)strlen(s));
+    free(buf);
+    return ok ? 1 : -2;
+}
 static int is_header(int i) { return i == IT_HDR_DISPLAY || i == IT_HDR_SOUND || i == IT_HDR_CONTROLS; }
 static const char *const ini_key[IT_N] = {
     [IT_WIDE] = "widescreen", [IT_ASPECT] = "aspect", [IT_FILTER] = "filter", [IT_FULL] = "fullscreen",
@@ -114,6 +168,8 @@ static void value_text(int i, char *out, size_t n) {
     case IT_DEADZONE: if (g_cfg.deadzone < 0) snprintf(out, n, "Default"); else snprintf(out, n, "%d%%", g_cfg.deadzone); break;
     case IT_SKIP: snprintf(out, n, "%s", ((const char *[]){ "After first launch", "Always", "Never" })[g_cfg.skip_intro]); break;
     case IT_PAD2: snprintf(out, n, "%s", g_cfg.pad2 == 0 ? "Off" : g_cfg.pad2 == 2 ? "First gamepad" : "Second gamepad"); break;
+    case IT_COPYLOG: snprintf(out, n, "%s", copylog_state == 1 ? "Copied (Ctrl+V)" : copylog_state == -1 ? "No log file found" :
+                              copylog_state == -2 ? "Could not copy" : copylog_state == -3 ? "The log is empty" : ""); break;
     case IT_EXIT: snprintf(out, n, "%s", exit_armed == 2 ? "Settings NOT saved: press again to exit" : exit_armed ? "Press again to exit" : ""); break;
     }
 }
@@ -311,7 +367,7 @@ void menu_render(u32 *pix) {
         RECT vr = { w / 2 - 20, y, w - 48, y + ROW - 4 };
         if (val[i][0]) {
             char v[64];
-            if (i != s || i == IT_EXIT) snprintf(v, sizeof v, "%s", val[i]); else snprintf(v, sizeof v, "<  %s  >", val[i]);
+            if (i != s || i == IT_EXIT || i == IT_COPYLOG) snprintf(v, sizeof v, "%s", val[i]);   /* actions: no <  > */ else snprintf(v, sizeof v, "<  %s  >", val[i]);
             DrawTextA(mdc, v, -1, &vr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         }
     }
@@ -459,7 +515,7 @@ static int test_next(void);
 static void run_menu(void) {
     g_menu_open = 1;
     pad_rumble_stop();
-    sel = IT_RESUME; exit_armed = 0; nkeys = 0; page = 0; capture = 0;
+    sel = IT_RESUME; exit_armed = 0; copylog_state = 0; nkeys = 0; page = 0; capture = 0;
     /* dirty marks are kept: a save that failed at the last close is tried again (Codex) */
     snapshot();                             /* the panel is ready before it shows */
     g_menu_visible = 1;
@@ -497,6 +553,7 @@ static void run_menu(void) {
                 else if (sel == IT_REMAP) { page = 1; sel2 = RM_FIRST; }
                 else if (sel == IT_ABOUT) { page = 2; n = 0; }
                 else if (sel == IT_LOGS) open_log_folder();
+                else if (sel == IT_COPYLOG) copylog_state = copy_log();
                 else if (sel == IT_EXIT) {
                     /* a failed save is shown first; a second press after that exits anyway (Codex) */
                     if (exit_armed) {
