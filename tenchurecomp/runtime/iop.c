@@ -328,9 +328,7 @@ static int cd_read(u32 lsn, u32 count, u32 dst) {
 static int cd_read_body(u32 lsn, u32 count, u32 dst) {
     { static int lg = -1; if (lg < 0) lg = getenv("CD_LOG") != 0;   /* CD_LOG=1: every IOP disc read with its frame */
       if (lg) LOG("cd: read lsn %u x%u frame %llu\n", lsn, count, (unsigned long long)g_frame); }
-    /* the intro movie (inside DVD.DAT, SLUS-20419 v1.00: sectors 187594..202475, read by
-       EVO_OPT4's stream): pad.c's skip_intro presses X while it plays */
-    /* (WRC marked its intro movie sectors here for skip_intro; Tenchu has no such hook, so skip_intro does nothing) */
+    /* (skip_intro: Tenchu's opening movie streams through cdvd.c's sceCdSt reads, marked there) */
     if (!disc_image) {
         disc_image = fopen(g_disc_image, "rb");
         if (!disc_image) { LOG("iop: cannot open disc image %s\n", g_disc_image); exit(1); }

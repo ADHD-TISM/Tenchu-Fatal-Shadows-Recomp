@@ -228,14 +228,15 @@ static u8 stick(int neg, int pos) { return neg && !pos ? 0x00 : pos && !neg ? 0x
 
 static void gamepad_in(pad_in *p, const xi_state *x);
 
-/* skip_intro: WRC's intro movie ends on X (Start does nothing; the BAM and
-   Evolution logos cannot be skipped). While its sectors are being read
-   (iop.c sets g_intro_read_frame) and it has played 20 frames, player 1's X
-   is held 6 frames, once; if the movie still plays 90 frames later, once
-   more (3 tries). X is never pressed outside the movie, so the main menu
-   behind it is not selected. Returns the buttons to add. */
+/* skip_intro: Tenchu's opening movie (\BIN\OPE.BIN, after the SEGA, K2 and
+   FromSoftware logo movies, which are not skipped) ends on Start. While its
+   sectors are being streamed (cdvd.c intro_mark sets g_intro_read_frame) and
+   it has played 20 frames, player 1's Start is held 6 frames, once; if the
+   movie still plays 90 frames later, once more (3 tries). Start is never
+   pressed outside the movie, so the title screen behind it is not passed.
+   Returns the buttons to add. */
 volatile u64 g_intro_read_frame, g_intro_reads;
-/* The movie has played once: intro_seen = 1 in wrc.ini, for skip_intro = after_first. A test run
+/* The movie has played once: intro_seen = 1 in tenchu.ini, for skip_intro = after_first. A test run
    (PAD_SCRIPT) records nothing: it must not change the player's settings file. WRC_SET alone does not stop
    it: RecompLauncher sets it in Big Picture (fullscreen=1). This run's
    g_cfg.intro_seen stays as loaded, so the first launch plays every showing of the movie. */
@@ -248,7 +249,7 @@ static void intro_record(void) {
 }
 static int intro_press(void) {
     static u64 seen, reads0, pressed; static int tries, done, playing;
-    if (pressed && g_frame - pressed < 6) return B_CROSS;   /* a press is held its 6 frames, the last one too (Codex) */
+    if (pressed && g_frame - pressed < 6) return B_START;   /* a press is held its 6 frames, the last one too (Codex) */
     u64 last = g_intro_read_frame;
     if (!last || g_frame - last > 30) {   /* not playing */
         if (pressed && !done) { done = 1; LOG("pad: skip_intro done (the intro stopped)\n"); }   /* never again this run, e.g. an attract replay (Codex) */
@@ -257,17 +258,16 @@ static int intro_press(void) {
         seen = 0; return 0;
     }
     if (!seen) { seen = g_frame; reads0 = g_intro_reads; }
-    /* playing = still being streamed: the game reads its first sectors once at
-       boot (2 reads, frame ~148, during the logos), the movie itself every few frames */
+    /* playing = still being streamed for 20 frames and 5 reads: a stray read is not a showing */
     if (g_frame - seen < 20 || g_intro_reads - reads0 < 5) return 0;
     playing = 1;
     int skip = g_cfg.skip_intro == SKIP_ALWAYS || (g_cfg.skip_intro == SKIP_AFTER_FIRST && g_cfg.intro_seen);
     if (!skip || done || tries >= 3) return 0;
     if (!pressed || g_frame - pressed > 90) {
         pressed = g_frame; tries++;
-        if (g_log_pad || tries == 1) LOG("pad: skip_intro presses X at frame %llu\n", (unsigned long long)g_frame);
+        if (g_log_pad || tries == 1) LOG("pad: skip_intro presses Start at frame %llu\n", (unsigned long long)g_frame);
     }
-    return g_frame - pressed < 6 ? B_CROSS : 0;
+    return g_frame - pressed < 6 ? B_START : 0;
 }
 
 /* AUTOPILOT=1 (test runs with PAD_SCRIPT only): steers player 1's car along

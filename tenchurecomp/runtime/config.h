@@ -36,7 +36,7 @@ typedef struct {
     int scale;             /* internal resolution 1..8, SCALE_MATCH = what the window needs (0 = leave the command line's) */
     int window_w, window_h; /* client size; 0 = default */
     int fullscreen;         /* borderless on the chosen monitor */
-    int skip_intro;         /* SKIP_*: when X is pressed for the player during the intro movie */
+    int skip_intro;         /* SKIP_*: when Start is pressed for the player during the opening movie (pad.c) */
     int intro_seen;         /* the settings file says the intro movie has played once (pad.c writes it) */
     int widescreen;         /* WS_*: wider 3D view (camera hooks in main.c) and a picture of that shape */
     int stretch;            /* 1 = fill the window instead of 4:3 */

@@ -43,6 +43,9 @@ Checked by hand once, and with scripted runs:
   button remapping. See "Gamepads" below.
 - Widescreen 16:9, 21:9 and 32:9: a wider 3D view; menus and story pages keep
   their 4:3 shape. The in-game HUD stretches.
+- The opening movie plays on the first launch and is skipped after that
+  (setting "Opening movie": after the first launch, always, never). The
+  SEGA, K2 and FromSoftware logos always show.
 - Internal resolution up to 8x, picture filters (FSR 1 among them), windowed or
   full screen, V-Sync.
 

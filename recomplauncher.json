@@ -533,6 +533,35 @@
       }
     },
     {
+      "id": "intro",
+      "label": "Opening movie",
+      "group": "Game",
+      "help": "When the opening movie is skipped. The SEGA, K2 and FromSoftware logos still show.",
+      "choices": [
+        {
+          "label": "Skip after the first launch",
+          "set": {
+            "skip_intro": "after_first"
+          }
+        },
+        {
+          "label": "Always skip",
+          "set": {
+            "skip_intro": "always"
+          }
+        },
+        {
+          "label": "Never skip",
+          "set": {
+            "skip_intro": "never"
+          }
+        }
+      ],
+      "defaults": {
+        "skip_intro": "after_first"
+      }
+    },
+    {
       "id": "keys",
       "label": "Keyboard",
       "group": "Controls",

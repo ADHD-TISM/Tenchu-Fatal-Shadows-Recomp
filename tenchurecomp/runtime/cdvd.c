@@ -67,6 +67,20 @@ static void ee_put(u32 ea, const u8 *src, u32 n) {
     }
 }
 
+/* skip_intro (pad.c intro_press): the opening movie \BIN\OPE.BIN streams through sceCdSt reads; each read inside
+   it marks the frame. Its sectors are looked up once, at the first stream read. */
+extern volatile u64 g_intro_read_frame, g_intro_reads;
+static void intro_mark(u32 lsn, u32 n) {
+    static int looked; static u32 first, end;
+    if (!looked) {
+        int cdvd_find(const char *path, u32 *lsn, u32 *size);
+        u32 l, s; looked = 1;
+        if (cdvd_find("\\BIN\\OPE.BIN;1", &l, &s)) { first = l; end = l + (s + 2047) / 2048; }
+        else LOG("cdvd: \\BIN\\OPE.BIN not found: skip_intro does nothing\n");
+    }
+    if (lsn < end && lsn + n > first) { g_intro_read_frame = g_frame; g_intro_reads++; }   /* any part of it */
+}
+
 /* ISO9660 lookup of "\DIR\NAME.EXT;1" (any case, either slash). 1 if found. */
 int cdvd_find(const char *path, u32 *lsn, u32 *size) {
     static u8 sec[2048];
@@ -167,7 +181,7 @@ int cdvd_rpc(u32 sid, u32 fn, u8 *buf, u32 send_size, u32 recv_size) {
                 u32 n = a1 > 0x400 ? 0x400 : a1;
                 if (!st_on) n = 0;
                 if (n * 2048 > cap) { cap = n * 2048; tmp = realloc(tmp, cap); if (!tmp) { LOG("cdvd: out of memory\n"); exit(1); } }
-                if (n) { cdvd_read_host(st_lsn, n, tmp); ee_put(a2, tmp, n * 2048); st_lsn += n; }
+                if (n) { intro_mark(st_lsn, n); cdvd_read_host(st_lsn, n, tmp); ee_put(a2, tmp, n * 2048); st_lsn += n; }
                 ret = n;
                 break; }
             case 3: st_on = 0; break;
