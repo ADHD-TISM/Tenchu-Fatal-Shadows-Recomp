@@ -1,4 +1,4 @@
-Third-party code in the WRC: World Rally Championship recomp. The recomp itself is
+Third-party code in the Tenchu: Fatal Shadows recomp. The recomp itself is
 MIT, (c) 2026 ADHD-TISM. No game data is included.
 
 ==============================================================================
