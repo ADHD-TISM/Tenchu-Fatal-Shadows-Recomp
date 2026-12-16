@@ -74,6 +74,7 @@ void gsgl_sync_z(u32 zbp, u32 zbw, u32 zpsm, u32 x, u32 y, u32 w, u32 h);
 void gsgl_present_rect(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u32 h);
 /* gs.c, for the back end */
 void gs_decode_texture(const gs_draw_state *s, u32 *out);
+void gs_read_clut(const gs_draw_state *s, u32 *out, int *n_out);
 void gs_init(int show_window, int scale);
 extern int g_log_gs;
 void gsgl_pump(void);

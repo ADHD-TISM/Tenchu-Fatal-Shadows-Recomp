@@ -9,7 +9,7 @@ int g_gs_thread_cfg = 1;   /* gsthread.c: 0 = graphics on the EE thread */
 
 bmx2_cfg g_cfg = {
     .scale = 0, .window_w = 0, .window_h = 0, .fullscreen = 0, .stretch = 0, .filter = FILTER_SMOOTH,
-    .frame_limit = 1, .vsync = 1, .gamepad = 1, .deadzone = -1, .pad2 = 1, .rumble = 1,
+    .frame_limit = 1, .vsync = 1, .textures = 1, .gamepad = 1, .deadzone = -1, .pad2 = 1, .rumble = 1,
     .keys = {
         [CFG_UP] = { VK_UP }, [CFG_DOWN] = { VK_DOWN }, [CFG_LEFT] = { VK_LEFT }, [CFG_RIGHT] = { VK_RIGHT },
         [CFG_START] = { VK_RETURN }, [CFG_SELECT] = { VK_BACK, VK_RSHIFT },
@@ -140,6 +140,8 @@ static void set(const char *k, char *v, int line) {
     else if (!_stricmp(k, "frame_limit")) g_cfg.frame_limit = as_bool(v);
     else if (!_stricmp(k, "vsync")) g_cfg.vsync = as_bool(v);
     else if (!_stricmp(k, "renderer")) g_cfg.vulkan = !_stricmp(v, "vulkan");
+    else if (!_stricmp(k, "textures")) g_cfg.textures = as_bool(v);
+    else if (!_stricmp(k, "textures_dir")) snprintf(g_cfg.textures_dir, sizeof g_cfg.textures_dir, "%s", v);
     else if (!_stricmp(k, "volume")) { char e[32]; int n;   /* spu2.c reads SPU_VOLUME */
                                        if (number(v, 0, 100, &n) && !getenv("SPU_VOLUME")) { snprintf(e, sizeof e, "SPU_VOLUME=%d", n); _putenv(e); } }
     else if (!_stricmp(k, "gs_thread")) g_gs_thread_cfg = as_bool(v);

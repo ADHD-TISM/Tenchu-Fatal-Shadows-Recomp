@@ -195,6 +195,19 @@ void gs_decode_texture(const gs_draw_state *s, u32 *out) {
 }
 u32 gs_clut_hash(void) { return clut_hash; }
 
+void gs_read_clut(const gs_draw_state *s, u32 *out, int *n_out) {
+    u32 psm = s->tpsm;
+    if (psm == PSMT8 || psm == PSMT8H) {
+        for (int i = 0; i < 256; i++) out[i] = clut_entry(i, s, 0);
+        *n_out = 256;
+    } else if (psm == PSMT4 || psm == PSMT4HL || psm == PSMT4HH) {
+        for (int i = 0; i < 16; i++) out[i] = clut_entry(i, s, 1);
+        *n_out = 16;
+    } else {
+        *n_out = 0;
+    }
+}
+
 /* ---- host <-> local transfers ------------------------------------------- */
 static struct {
     int active;

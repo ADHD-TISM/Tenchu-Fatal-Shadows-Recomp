@@ -45,6 +45,8 @@ typedef struct {
     int frame_limit;        /* 0 = run as fast as possible */
     int vsync;              /* 1 = present in step with a 60/120 Hz display (gs_gl.c choose_vsync) */
     int vulkan;             /* renderer = vulkan: the Vulkan back end draws (gs_vk.c; GS_RENDERER=vulkan does the same) */
+    int textures;           /* 1 = load PCSX2-format HD replacement textures from textures_dir */
+    char textures_dir[512]; /* folder with replacements (empty = "replacements" in the game folder) */
     int gamepad;            /* 0 = ignore gamepads */
     int deadzone;           /* stick dead zone in percent, -1 = XInput's own values */
     int rumble;             /* 1 = gamepad vibration when the game asks for it */

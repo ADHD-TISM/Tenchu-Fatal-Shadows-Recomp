@@ -28,6 +28,7 @@
 #include "config.h"
 #include "gs_fsr_gl.h"   /* FSR 1's two shaders (AMD, MIT), made by tools/shaders.py */
 #include "gsdev.h"
+#include "texrep.h"
 #include <x86intrin.h>
 #include <math.h>
 
@@ -399,7 +400,27 @@ static const char *fs_src =
     "  return t;\n"
     "}\n"
     "vec4 fetch(ivec2 c) { return fetchl(0, c); }\n"
+    "vec4 fetch_hd(ivec2 c, ivec2 sz_hd) {\n"
+    "  ivec2 mn_hd = ivec2(floor(vec2(u_region.xz) * vec2(sz_hd) / u_tsize));\n"
+    "  ivec2 mx_hd = ivec2(ceil(vec2(u_region.yw + 1) * vec2(sz_hd) / u_tsize)) - 1;\n"
+    "  if (u_wrap.x == 0) c.x = ((c.x % sz_hd.x) + sz_hd.x) % sz_hd.x;\n"
+    "  else if (u_wrap.x == 1) c.x = clamp(c.x, 0, sz_hd.x - 1);\n"
+    "  else if (u_wrap.x == 2) c.x = clamp(c.x, mn_hd.x, mx_hd.x);\n"
+    "  else { int gs_w = max(int(u_tsize.x), 1); int gx = wrapc(int(floor(float(c.x) * u_tsize.x / float(sz_hd.x))), 3, u_region.x, u_region.y, gs_w); int sx = max(sz_hd.x / gs_w, 1); c.x = clamp(int(floor(float(gx) * float(sz_hd.x) / u_tsize.x)) + (((c.x % sx) + sx) % sx), 0, sz_hd.x - 1); }\n"
+    "  if (u_wrap.y == 0) c.y = ((c.y % sz_hd.y) + sz_hd.y) % sz_hd.y;\n"
+    "  else if (u_wrap.y == 1) c.y = clamp(c.y, 0, sz_hd.y - 1);\n"
+    "  else if (u_wrap.y == 2) c.y = clamp(c.y, mn_hd.y, mx_hd.y);\n"
+    "  else { int gs_h = max(int(u_tsize.y), 1); int gy = wrapc(int(floor(float(c.y) * u_tsize.y / float(sz_hd.y))), 3, u_region.z, u_region.w, gs_h); int sy = max(sz_hd.y / gs_h, 1); c.y = clamp(int(floor(float(gy) * float(sz_hd.y) / u_tsize.y)) + (((c.y % sy) + sy) % sy), 0, sz_hd.y - 1); }\n"
+    "  return floor(texelFetch(u_tex, c, 0) * 255.0 + 0.5);\n"
+    "}\n"
     "vec4 samplel(int l, vec2 uv0, bool lin) {\n"
+    "  if (u_rt24 == 2 && l == 0) {\n"
+    "    ivec2 sz_hd = textureSize(u_tex, 0);\n"
+    "    vec2 uv_hd = uv0 * vec2(sz_hd) / u_tsize;\n"
+    "    if (!lin) return fetch_hd(ivec2(floor(uv_hd)), sz_hd);\n"
+    "    vec2 p = uv_hd - 0.5; ivec2 i = ivec2(floor(p)); vec2 f = p - floor(p);\n"
+    "    return floor(mix(mix(fetch_hd(i, sz_hd), fetch_hd(i + ivec2(1, 0), sz_hd), f.x), mix(fetch_hd(i + ivec2(0, 1), sz_hd), fetch_hd(i + ivec2(1, 1), sz_hd), f.x), f.y));\n"
+    "  }\n"
     "  vec2 uv = uv0 / float(1 << l);\n"
     "  if (!lin) return fetchl(l, ivec2(floor(uv)));\n"
     "  vec2 p = uv - 0.5; ivec2 i = ivec2(floor(p)); vec2 f = p - floor(p);\n"
@@ -823,6 +844,7 @@ static dtex depth_for(target *t, u32 zbp) {
 #define NTC 512
 typedef struct {
     int used;
+    u32 rep_id;                    /* 1-based texrep entry if replaced (GPU tex owned by texrep), 0 = VRAM decoded */
     u32 tbp, tbw, tpsm, tw, th, cbp, cpsm, csa, clut_hash, ta0, ta1, aem;
     u32 gen; u64 stamp;
     u64 vhash;                     /* hash of the local memory blocks it was decoded from (0 = none) */
@@ -857,7 +879,7 @@ static void sync_for_texture(u32 b0, u32 b1);
 /* hint: the entry a key's hash found last time. A key has at most one entry
  * (a match is decoded in place), so a matching hint is what the scan finds. */
 static u16 tc_hint[1024];
-static dtex texture_from_memory(const gs_draw_state *s) {
+static dtex texture_from_memory(const gs_draw_state *s, int *is_rep_out) {
     u32 b0, b1; gs_rect_blocks(s->tpsm, s->tbp, s->tbw, 0, 0, 1u << s->tw, 1u << s->th, &b0, &b1);
     sync_for_texture(b0, b1);
     u32 g = gen_of(b0, b1);
@@ -869,7 +891,16 @@ static dtex texture_from_memory(const gs_draw_state *s) {
         tcache *e = &tc[tc_hint[hk]];
         if (e->used && TC_KEY_EQ(e, s)) {
             e->stamp = ++tc_clock;
-            if (e->gen == g) return e->tex;
+            if (e->gen == g) {
+                if (e->rep_id) {
+                    dtex rt = texrep_acquire(e->rep_id);
+                    if (rt) { if (is_rep_out) *is_rep_out = 1; return rt; }
+                    e->rep_id = 0;   /* fallback to VRAM decode */
+                    old = e; goto decode;
+                }
+                if (is_rep_out) *is_rep_out = 0;
+                return e->tex;
+            }
             old = e;
             goto decode;
         }
@@ -880,7 +911,16 @@ static dtex texture_from_memory(const gs_draw_state *s) {
         if (TC_KEY_EQ(e, s)) {
             e->stamp = ++tc_clock;
             tc_hint[hk] = (u16)i;
-            if (e->gen == g) return e->tex;
+            if (e->gen == g) {
+                if (e->rep_id) {
+                    dtex rt = texrep_acquire(e->rep_id);
+                    if (rt) { if (is_rep_out) *is_rep_out = 1; return rt; }
+                    e->rep_id = 0;
+                    old = e; free_e = 0; goto decode;
+                }
+                if (is_rep_out) *is_rep_out = 0;
+                return e->tex;
+            }
             old = e; free_e = 0;   /* same texture, stale: decode into it */
             goto decode;
         }
@@ -893,15 +933,36 @@ decode:;
     u64 vh = vram_hash(b0, b1);
     if (vh && e->used && e->vhash == vh && TC_KEY_EQ(e, s)) {   /* uploaded again, same bytes */
         e->gen = g; n_same_content++;
-        return e->tex;
+        if (e->rep_id) {
+            dtex rt = texrep_acquire(e->rep_id);
+            if (rt) { if (is_rep_out) *is_rep_out = 1; return rt; }
+            e->rep_id = 0;
+        } else {
+            if (is_rep_out) *is_rep_out = 0;
+            return e->tex;
+        }
     }
     e->vhash = vh;
+    u32 rep_id = texrep_lookup(s);
+    if (rep_id) {
+        dtex rt = texrep_acquire(rep_id);
+        if (rt) {
+            if (e->used && !e->rep_id && e->tex) { dev_tex_free(e->tex); e->tex = 0; }
+            e->used = 1; e->rep_id = rep_id;
+            e->tbp = s->tbp; e->tbw = s->tbw; e->tpsm = s->tpsm; e->tw = s->tw; e->th = s->th;
+            e->cbp = s->cbp; e->cpsm = s->cpsm; e->csa = s->csa; e->clut_hash = s->clut_hash;
+            e->ta0 = s->ta0; e->ta1 = s->ta1; e->aem = s->aem; e->gen = g; e->stamp = ++tc_clock;
+            if (is_rep_out) *is_rep_out = 1;
+            return rt;
+        }
+    }
     u32 w = 1u << s->tw, h = 1u << s->th;
-    if (!e->used || e->tw != s->tw || e->th != s->th) {
-        if (e->used) dev_tex_free(e->tex);
+    if (!e->used || e->rep_id || !e->tex || e->tw != s->tw || e->th != s->th) {
+        if (e->used && !e->rep_id && e->tex) dev_tex_free(e->tex);
         e->tex = dev_tex_new((int)w, (int)h, DF_RGBA8);
     }
-    e->used = 1; e->tbp = s->tbp; e->tbw = s->tbw; e->tpsm = s->tpsm; e->tw = s->tw; e->th = s->th;
+    e->used = 1; e->rep_id = 0;
+    e->tbp = s->tbp; e->tbw = s->tbw; e->tpsm = s->tpsm; e->tw = s->tw; e->th = s->th;
     e->cbp = s->cbp; e->cpsm = s->cpsm; e->csa = s->csa; e->clut_hash = s->clut_hash;
     e->ta0 = s->ta0; e->ta1 = s->ta1; e->aem = s->aem; e->gen = g; e->stamp = ++tc_clock;
     u32 *pix = malloc((size_t)w * h * 4);
@@ -909,6 +970,7 @@ decode:;
     dev_tex_upload(e->tex, 0, 0, (int)w, (int)h, pix);
     free(pix);
     n_decodes++;
+    if (is_rep_out) *is_rep_out = 0;
     return e->tex;
 }
 
@@ -1630,6 +1692,7 @@ static void gsgl_flush_(void) {
         if (skip0) n_mip_skip0++;
         n_mip_batches++;
     }
+    int is_rep = 0;
     if (st.tme) {
         u32 tyoff = 0;
         target *src = is_color_psm(st.tpsm) ? find_target(st.tbp, st.tbw, st.tpsm, &tyoff) : 0;
@@ -1645,13 +1708,16 @@ static void gsgl_flush_(void) {
                 dev_copy_rect(t->tex, 0, 0, fb_tex, 0, 0, w, (int)(t->hmax * S)); n_selfcopy++;
                 tex = fb_tex;
             }
-        } else tex = skip0 ? dummy_tex() : texture_from_memory(&st);
+        } else {
+            tex = (skip0 && !texrep_active()) ? dummy_tex() : texture_from_memory(&st, &is_rep);
+            if (is_rep) mxl_use = 0;
+        }
         /* GS mipmapping: levels 1..MXL from MIPTBP1/2, halving in size */
         for (u32 k = 1; k <= mxl_use; k++) {
             gs_draw_state m = st;
             m.tbp = st.miptbp[k - 1]; m.tbw = st.miptbw[k - 1];
             m.tw = st.tw > k ? st.tw - k : 0; m.th = st.th > k ? st.th - k : 0;
-            miptex[k] = texture_from_memory(&m);
+            miptex[k] = texture_from_memory(&m, NULL);
         }
     }
 
@@ -1706,7 +1772,7 @@ static void gsgl_flush_(void) {
     if (st.tme) {
         u->fst = st.fst; u->tfx = st.tfx; u->tcc = st.tcc;
         u->linear = st.mmag;   /* magnification filter stands in for both */
-        u->rt24 = rt24; u->aem = st.aem; u->ta0 = (float)st.ta0;
+        u->rt24 = is_rep ? 2 : rt24; u->aem = st.aem; u->ta0 = (float)st.ta0;
         u->tsize[0] = (float)(1u << st.tw); u->tsize[1] = (float)(1u << st.th);
         u->tmap[0] = tmx; u->tmap[1] = tmy; u->tmap[2] = tox; u->tmap[3] = toy;
         u->wrap[0] = st.wms; u->wrap[1] = st.wmt;
@@ -2433,6 +2499,8 @@ void gsgl_stats(void) {
 
 /* ---- start-up ------------------------------------------------------------------- */
 int gsgl_init(int show_window, int scale) {
+    texrep_init();
+    atexit(texrep_shutdown);
     {   /* GS_RENDERER=vulkan: the Vulkan device and self-test (gs_vk.c); with a window, Vulkan shows the picture */
         const char *e = getenv("GS_RENDERER");
         if (((e && !strcmp(e, "vulkan")) || (!e && g_cfg.vulkan)) && gsvk_init() && !vkd_init()) LOG("vk: the device cannot draw; OpenGL draws\n");
