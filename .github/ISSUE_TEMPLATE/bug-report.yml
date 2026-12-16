@@ -60,10 +60,10 @@ body:
     attributes:
       label: Log
       description: |
+        Warning: this issue is public. Anyone can open a pasted log or an attached file at once. Read a log before you paste or attach it, and remove anything private.
         In the game, press Esc and choose **Copy log**, then paste here (it holds the last 1 MB of the log). If it is too long to paste, attach `tenchu.log` from the game folder instead (Esc, then **Open log folder**). If the game closed by itself and you started it again, attach `tenchu_prev.log` too: that is the earlier run.
         If the game crashed, put `tenchu_crash.txt`, `tenchu_crash.dmp` and `tenchu_crash.ini` from the same folder in a zip and attach that. The crash dump holds folder names and pieces of the game's memory.
         If you paste a log, put a line of three backticks (```) above and below it, so it shows as plain text.
-        Read it before posting and remove anything private.
     validations:
       required: true
   - type: input
