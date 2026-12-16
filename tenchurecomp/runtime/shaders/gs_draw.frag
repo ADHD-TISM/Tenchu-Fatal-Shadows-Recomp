@@ -72,7 +72,27 @@ vec4 fetchl(int l, ivec2 c) {
   return t;
 }
 vec4 fetch(ivec2 c) { return fetchl(0, c); }
+vec4 fetch_hd(ivec2 c, ivec2 sz_hd) {
+  ivec2 mn_hd = ivec2(floor(vec2(u_region.xz) * vec2(sz_hd) / u_tsize));
+  ivec2 mx_hd = ivec2(ceil(vec2(u_region.yw + 1) * vec2(sz_hd) / u_tsize)) - 1;
+  if (u_wrap.x == 0) c.x = ((c.x % sz_hd.x) + sz_hd.x) % sz_hd.x;
+  else if (u_wrap.x == 1) c.x = clamp(c.x, 0, sz_hd.x - 1);
+  else if (u_wrap.x == 2) c.x = clamp(c.x, mn_hd.x, mx_hd.x);
+  else { int gs_w = max(int(u_tsize.x), 1); int gx = wrapc(int(floor(float(c.x) * u_tsize.x / float(sz_hd.x))), 3, u_region.x, u_region.y, gs_w); int sx = max(sz_hd.x / gs_w, 1); c.x = clamp(int(floor(float(gx) * float(sz_hd.x) / u_tsize.x)) + (((c.x % sx) + sx) % sx), 0, sz_hd.x - 1); }
+  if (u_wrap.y == 0) c.y = ((c.y % sz_hd.y) + sz_hd.y) % sz_hd.y;
+  else if (u_wrap.y == 1) c.y = clamp(c.y, 0, sz_hd.y - 1);
+  else if (u_wrap.y == 2) c.y = clamp(c.y, mn_hd.y, mx_hd.y);
+  else { int gs_h = max(int(u_tsize.y), 1); int gy = wrapc(int(floor(float(c.y) * u_tsize.y / float(sz_hd.y))), 3, u_region.z, u_region.w, gs_h); int sy = max(sz_hd.y / gs_h, 1); c.y = clamp(int(floor(float(gy) * float(sz_hd.y) / u_tsize.y)) + (((c.y % sy) + sy) % sy), 0, sz_hd.y - 1); }
+  return floor(texelFetch(u_tex, c, 0) * 255.0 + 0.5);
+}
 vec4 samplel(int l, vec2 uv0, bool lin) {
+  if (u_rt24 == 2 && l == 0) {
+    ivec2 sz_hd = textureSize(u_tex, 0);
+    vec2 uv_hd = uv0 * vec2(sz_hd) / u_tsize;
+    if (!lin) return fetch_hd(ivec2(floor(uv_hd)), sz_hd);
+    vec2 p = uv_hd - 0.5; ivec2 i = ivec2(floor(p)); vec2 f = p - floor(p);
+    return floor(mix(mix(fetch_hd(i, sz_hd), fetch_hd(i + ivec2(1, 0), sz_hd), f.x), mix(fetch_hd(i + ivec2(0, 1), sz_hd), fetch_hd(i + ivec2(1, 1), sz_hd), f.x), f.y));
+  }
   vec2 uv = uv0 / float(1 << l);
   if (!lin) return fetchl(l, ivec2(floor(uv)));
   vec2 p = uv - 0.5; ivec2 i = ivec2(floor(p)); vec2 f = p - floor(p);
