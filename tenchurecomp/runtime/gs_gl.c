@@ -1637,6 +1637,62 @@ static void rects_to_pixels(gs_vertex *v, u32 n) {   /* corners to whole GS pixe
         }
     }
 }
+/* the triangles [0, nt) of v as runs in which no two overlap (shared edges do not count): cut[] gets each run's
+   first triangle, the count is returned. A grid of 16-pixel cells, stamped per run, finds the candidates. */
+static int tri_overlap(const gs_vertex *p, const gs_vertex *q) {
+    const gs_vertex *t[2] = { p, q };
+    for (int s = 0; s < 2; s++)
+        for (int e = 0; e < 3; e++) {   /* separating axis: the normal of each edge */
+            float nx = t[s][(e + 1) % 3].y - t[s][e].y, ny = t[s][e].x - t[s][(e + 1) % 3].x;
+            float a0 = 1e30f, a1 = -1e30f, b0 = 1e30f, b1 = -1e30f;
+            for (int k = 0; k < 3; k++) {
+                float da = nx * p[k].x + ny * p[k].y, db = nx * q[k].x + ny * q[k].y;
+                if (da < a0) a0 = da; if (da > a1) a1 = da; if (db < b0) b0 = db; if (db > b1) b1 = db;
+            }
+            if (nx == 0.0f && ny == 0.0f) continue;
+            if (a1 <= b0 || b1 <= a0) return 0;   /* touching (a shared edge) is not overlapping */
+        }
+    return 1;
+}
+static u32 overlap_runs(const gs_vertex *v, u32 nt, u32 *cut) {
+    enum { CW = 128, CH = 64, CS = 16 };
+    static u32 stamp[CW * CH], head[CW * CH], run = 0;
+    static u32 *nxt, *tri, cap; u32 used = 0, nc = 0;
+    if (++run == 0) { memset(stamp, 0, sizeof stamp); run = 1; }   /* the stamp wrapped: no stale heads */
+    cut[nc++] = 0;
+    for (u32 i = 0; i < nt; i++) {
+        const gs_vertex *p = v + i * 3;
+        float x0 = p[0].x, x1 = x0, y0 = p[0].y, y1 = y0;
+        for (int k = 1; k < 3; k++) { if (p[k].x < x0) x0 = p[k].x; if (p[k].x > x1) x1 = p[k].x; if (p[k].y < y0) y0 = p[k].y; if (p[k].y > y1) y1 = p[k].y; }
+        int cx0 = (int)floorf(x0 / CS), cx1 = (int)floorf(x1 / CS), cy0 = (int)floorf(y0 / CS), cy1 = (int)floorf(y1 / CS);
+        if (cx0 < 0) cx0 = 0; if (cy0 < 0) cy0 = 0; if (cx1 >= CW) cx1 = CW - 1; if (cy1 >= CH) cy1 = CH - 1;
+        int hit = 0;
+        for (int cy = cy0; cy <= cy1 && !hit; cy++)
+            for (int cx = cx0; cx <= cx1 && !hit; cx++) {
+                u32 c = cy * CW + cx;
+                if (stamp[c] != run) continue;
+                for (u32 e = head[c]; e && !hit; e = nxt[e]) hit = tri_overlap(v + tri[e] * 3, p);
+            }
+        if (hit) {
+            if (nc == 64) return nc;   /* worst case: the rest goes in the last run (each run costs a full copy) */
+            if (++run == 0) { memset(stamp, 0, sizeof stamp); run = 1; }
+            cut[nc++] = i; used = 0;
+        }
+        for (int cy = cy0; cy <= cy1; cy++)
+            for (int cx = cx0; cx <= cx1; cx++) {
+                u32 c = cy * CW + cx;
+                if (used + 2 > cap) {
+                    u32 nc2 = cap ? cap * 2 : 4096; u32 *a = realloc(nxt, nc2 * sizeof *nxt); if (a) nxt = a; u32 *b = realloc(tri, nc2 * sizeof *tri); if (b) tri = b;
+                    if (!a || !b) return nc;   /* no memory: no more splitting */
+                    cap = nc2;
+                }
+                u32 e = ++used;
+                if (stamp[c] != run) { stamp[c] = run; head[c] = 0; }
+                tri[e] = i; nxt[e] = head[c]; head[c] = e;
+            }
+    }
+    return nc;
+}
 /* a copy of the target's scissor rectangle, taken before the batch: the shader reads the destination's alpha
    from it (ALPHA C = Ad, DATE); GL u_dstc on unit 7, Vulkan the draw record's t1.w */
 static dtex dst_copy(target *t, const int *srect) {
@@ -1886,20 +1942,29 @@ static void gsgl_flush_(void) {
             B.dst = dst_copy(t, srect);
         }
     }
-    if (st.date && st.fpsm == PSMCT32) {   /* DATE: pixels pass only where the destination's alpha bit 7 equals DATM
-                                             (Tenchu lays its water ripple back over the screen only where the water
-                                             set that bit); the shader reads it from the same copy as Ad */
+    int date = st.date && is_color_psm(st.fpsm) && st.fpsm != PSMCT24;
+    if (date) {   /* DATE: pixels pass only where the destination's alpha bit 7 (CT16: bit 15, stored as 0x80) equals DATM
+                     (Tenchu lays its water ripple back over the screen only where the water set that bit); the shader
+                     reads it from the same copy as Ad */
         u->pabe = (st.abe ? st.pabe : 0) | 2 | (st.datm ? 4 : 0);
         if (!B.dst) B.dst = dst_copy(t, srect);
     }
 
     static int no_wrap = -1; if (no_wrap < 0) no_wrap = getenv("GS_NO_WRAP") != 0;   /* GS_NO_WRAP=1: clamp as before (comparison) */
     int wrap = st.abe && !st.colclamp && !no_wrap;
-    /* a blend factor above 1 (the GS allows up to 2): D = A with B = 0 gives (1 + factor), and FIX > 0x80.
-       A fixed-point target clamps blend factors to 1 (GL and Vulkan), so these go through the float copy too.
-       Tenchu's water caustics, (Cd - 0) * As + Cd, brightened nothing without it */
-    int big = st.abe && ((st.alpha_a == 1 && st.alpha_d == 1 && st.alpha_b != 1) || (st.alpha_a == 0 && st.alpha_d == 0 && st.alpha_b != 0) ||
-                         (st.alpha_c == 2 && st.alpha_fix > 0x80));
+    /* a blend coefficient above 1 (the GS factor reaches 2): a fixed-point target clamps blend factors to 1 (GL and
+       Vulkan), so these go through the float copy. Tenchu's water caustics, (Cd - 0) * As + Cd, brightened nothing
+       without it. The source coefficient is (A=Cs) - (B=Cs) times the factor, plus 1 for D=Cs; the same for Cd. */
+    int big = 0;
+    if (st.abe && st.alpha_a != st.alpha_b) {
+        float fmax = -1.0f;   /* the largest factor this batch can use; < 0: not known from the batch */
+        if (st.alpha_c == 2) fmax = st.alpha_fix / 128.0f;
+        else if (st.alpha_c == 0 && !(st.tme && st.tcc)) { u32 am = 0; for (u32 i = 0; i < n; i++) if (vb[i].a > am) am = vb[i].a; fmax = am / 128.0f; }
+        int ks = (st.alpha_a == 0) - (st.alpha_b == 0), kd = (st.alpha_a == 1) - (st.alpha_b == 1);
+        int ds = st.alpha_d == 0, dd = st.alpha_d == 1;
+        if (fmax >= 0.0f) big = fabsf(ks * fmax + ds) > 1.0f || fabsf(kd * fmax + dd) > 1.0f;   /* a subtracted term too (the blend's sign) */
+        else big = (ks > 0 && ds) || (kd > 0 && dd);   /* factor unknown (texture or destination alpha): 1 + factor */
+    }
     int merge = (g_vkdev || wprog) && (wrap || bitmask || big);
     if (merge) {
         wrap_begin(t, bitmask != 0, srect);
@@ -1911,7 +1976,7 @@ static void gsgl_flush_(void) {
     ft_state += __rdtsc() - tc0; tc0 = __rdtsc();
     B.lines = st.prim == 1;
     const gs_vertex *dv = vb;
-    if (B.lines && S > 1) {   /* upscaled: a GS line is one GS pixel thick, so draw it as a quad S rows (or columns) wide.
+    if (B.lines && (S > 1 || date || big)) {   /* upscaled (or a batch drawn in runs, below): a GS line is one GS pixel thick, so draw it as a quad S rows (or columns) wide.
                                  A one-pixel GL line covered 1 row of S: Tenchu's water ripple (224 lines of the
                                  picture, each shifted) left the other rows unshifted, as stripes */
         static gs_vertex q[MAXV * 3]; u32 m = 0;
@@ -1925,7 +1990,20 @@ static void gsgl_flush_(void) {
     /* alpha test: pass 1 draws what passes; pass 2 what fails, with AFAIL's masks */
     int two = st.atst != 1 && st.afail != 0;
     B.pass0 = st.atst != 0 || !two; B.pass1 = two; B.afail = (int)st.afail;
-    dev_draw_batch(&B, dv, n);
+    if ((date || big) && !B.lines && n > 3) {
+        /* DATE reads a copy of the destination taken before the batch, and the float copy clamps at the end of the
+           batch: a triangle drawn over an earlier one of the same batch must see that one's result. The batch goes
+           in runs without overlapping triangles, with a fresh copy (or a clamp) between runs (Codex review) */
+        static u32 cut[65]; u32 nc = overlap_runs(dv, n / 3, cut);
+        for (u32 r = 0; r < nc; r++) {
+            u32 a = cut[r], b = r + 1 < nc ? cut[r + 1] : n / 3;
+            if (r) {
+                if (merge) { wrap_end(t, cm, wrap, bitmask, bitmask != 0); wrap_begin(t, bitmask != 0, srect); B.color = wrap_tex; }
+                if (B.dst) B.dst = dst_copy(t, srect);   /* DATE or ALPHA C = Ad */
+            }
+            dev_draw_batch(&B, dv + a * 3, (b - a) * 3);
+        }
+    } else dev_draw_batch(&B, dv, n);
     if (merge) wrap_end(t, cm, wrap, bitmask, bitmask != 0);
     t->dirty = 1; t->clean = 0;
     ft_draw += __rdtsc() - tc0;
