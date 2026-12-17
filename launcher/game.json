@@ -135,6 +135,11 @@
    "1 = the gamepad vibrates when the game asks for it"
   ],
   [
+   "pad1",
+   "gamepad1",
+   "Player 1's gamepad: gamepad1 = the first one found, gamepad2 = the second (a PC that shows one pad twice)"
+  ],
+  [
    "pad2",
    "gamepad2",
    "Player 2 (two-player mode): gamepad2 = the second gamepad, gamepad1 = the first (player 1 then uses the keyboard), off"
@@ -564,6 +569,29 @@
     ],
     "defaults": {
      "rumble": "1"
+    }
+   },
+   {
+    "id": "pad1",
+    "label": "Player 1 gamepad",
+    "group": "Controls",
+    "help": "If your controller does nothing, try 'Second gamepad': some PCs (Steam Input, an adapter plus a cable) show one pad twice.",
+    "choices": [
+     {
+      "label": "First gamepad",
+      "set": {
+       "pad1": "gamepad1"
+      }
+     },
+     {
+      "label": "Second gamepad",
+      "set": {
+       "pad1": "gamepad2"
+      }
+     }
+    ],
+    "defaults": {
+     "pad1": "gamepad1"
     }
    },
    {

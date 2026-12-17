@@ -155,8 +155,9 @@ static void xi_load(void) {
 /* the XInput slot that is this player's pad, or -1 */
 static int player_slot(int port) {
     if (!g_cfg.gamepad) return -1;
-    if (port == 0) return g_cfg.pad2 == 2 ? -1 : 0;
-    return g_cfg.pad2 == 0 ? -1 : g_cfg.pad2 == 2 ? 0 : 1;
+    int p1 = g_cfg.pad1 ? 1 : 0;   /* tenchu.ini pad1: which gamepad player 1 takes */
+    if (port == 0) return g_cfg.pad2 == 2 ? -1 : p1;
+    return g_cfg.pad2 == 0 ? -1 : g_cfg.pad2 == 2 ? p1 : 1 - p1;
 }
 
 static u64 rumble_retry[4];             /* a send failed (no pad): next try at this frame */
@@ -610,7 +611,7 @@ static int read_host(int port, pad_in *p) {
     xi_state x;
     if (port == 1) {
         int connected = nscripts[1] > 0;
-        if (g_cfg.pad2 && g_cfg.gamepad && xi_read(g_cfg.pad2 == 2 ? 0 : 1, &x)) { gamepad_in(p, &x); connected = 1; }
+        int sl = player_slot(1); if (sl >= 0 && xi_read(sl, &x)) { gamepad_in(p, &x); connected = 1; }
         return connected;
     }
 
@@ -636,7 +637,7 @@ static int read_host(int port, pad_in *p) {
 #undef K
     }
 
-    if (g_cfg.gamepad && g_cfg.pad2 != 2 && xi_read(0, &x)) gamepad_in(p, &x);
+    { int sl = player_slot(0); if (sl >= 0 && xi_read(sl, &x)) gamepad_in(p, &x); }
     p->buttons |= (u16)intro_press();
     if (autopilot_on < 0) { const char *e = getenv("AUTOPILOT"); autopilot_on = e && nscripts[0] > 0 ? atoi(e) : 0; }
     if (autopilot_on) autopilot(p);

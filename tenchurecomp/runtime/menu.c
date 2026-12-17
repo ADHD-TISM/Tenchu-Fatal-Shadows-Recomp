@@ -38,10 +38,10 @@ static volatile int open_request;
 
 /* ---- items ---------------------------------------------------------------------- */
 enum { IT_RESUME, IT_HDR_DISPLAY, IT_WIDE, IT_ASPECT, IT_FILTER, IT_FULL, IT_VSYNC, IT_SCALE, IT_MONITOR, IT_2D, IT_SKIP,
-       IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD2, IT_REMAP, IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_EXIT, IT_N };
+       IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD1, IT_PAD2, IT_REMAP, IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_EXIT, IT_N };
 static const char *const label[IT_N] = {
     "Resume", "Display", "Widescreen", "Picture shape", "Filter", "Fullscreen", "Vsync", "3D resolution", "Monitor", "Menus and HUD", "Skip intro movie",
-    "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 2 pad", "Remap controller", "Open log folder", "Copy log", "About", "Exit game",
+    "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 1 pad", "Player 2 pad", "Remap controller", "Open log folder", "Copy log", "About", "Exit game",
 };
 
 /* the remap page: Back, Reset, then one row per PS2 control in two columns */
@@ -143,7 +143,7 @@ static int is_header(int i) { return i == IT_HDR_DISPLAY || i == IT_HDR_SOUND ||
 static const char *const ini_key[IT_N] = {
     [IT_WIDE] = "widescreen", [IT_ASPECT] = "aspect", [IT_FILTER] = "filter", [IT_FULL] = "fullscreen",
     [IT_VSYNC] = "vsync", [IT_SCALE] = "scale", [IT_2D] = "layers_2d", [IT_VOLUME] = "volume", [IT_PAD] = "gamepad",
-    [IT_RUMBLE] = "rumble", [IT_DEADZONE] = "deadzone", [IT_PAD2] = "pad2", [IT_SKIP] = "skip_intro",
+    [IT_RUMBLE] = "rumble", [IT_DEADZONE] = "deadzone", [IT_PAD1] = "pad1", [IT_PAD2] = "pad2", [IT_SKIP] = "skip_intro",
     [IT_MONITOR] = "monitor",
 };
 /* Monitor row (gs_gl.c: the monitors found at start-up; config.c monitor_choose; from Mat Hoffman 2): Auto,
@@ -190,7 +190,8 @@ static void value_text(int i, char *out, size_t n) {
     case IT_RUMBLE: snprintf(out, n, "%s", g_cfg.rumble ? "On" : "Off"); break;
     case IT_DEADZONE: if (g_cfg.deadzone < 0) snprintf(out, n, "Default"); else snprintf(out, n, "%d%%", g_cfg.deadzone); break;
     case IT_SKIP: snprintf(out, n, "%s", ((const char *[]){ "After first launch", "Always", "Never" })[g_cfg.skip_intro]); break;
-    case IT_PAD2: snprintf(out, n, "%s", g_cfg.pad2 == 0 ? "Off" : g_cfg.pad2 == 2 ? "First gamepad" : "Second gamepad"); break;
+    case IT_PAD1: snprintf(out, n, "%s", g_cfg.pad1 ? "Second gamepad" : "First gamepad"); break;
+    case IT_PAD2: snprintf(out, n, "%s", g_cfg.pad2 == 0 ? "Off" : g_cfg.pad2 == 2 ? "Player 1's gamepad" : "Other gamepad"); break;
     case IT_COPYLOG: snprintf(out, n, "%s", copylog_state == 1 ? "Copied (Ctrl+V)" : copylog_state == -1 ? "No log file found" :
                               copylog_state == -2 ? "Could not copy" : copylog_state == -3 ? "The log is empty" : ""); break;
     case IT_EXIT: snprintf(out, n, "%s", exit_armed == 2 ? "Settings NOT saved: press again to exit" : exit_armed ? "Press again to exit" : ""); break;
@@ -207,6 +208,7 @@ static void ini_value(int i, char *out, size_t n) {
     case IT_SCALE: if (gsgl_scale_match()) snprintf(out, n, "auto"); else snprintf(out, n, "%d", gsgl_scale()); break;
     case IT_2D: snprintf(out, n, "%s", g_cfg.scaled_2d ? "scaled" : "native"); break;
     case IT_VOLUME: snprintf(out, n, "%d", g_spu_volume); break;
+    case IT_PAD1: snprintf(out, n, "%s", g_cfg.pad1 ? "gamepad2" : "gamepad1"); break;
     case IT_PAD2: snprintf(out, n, "%s", g_cfg.pad2 == 0 ? "off" : g_cfg.pad2 == 2 ? "gamepad1" : "gamepad2"); break;
     case IT_SKIP: snprintf(out, n, "%s", config_skip_name(g_cfg.skip_intro)); break;
     case IT_DEADZONE: if (g_cfg.deadzone < 0) snprintf(out, n, "default"); else snprintf(out, n, "%d", g_cfg.deadzone); break;
@@ -248,6 +250,7 @@ static void change(int i, int dir) {
         k = (k + (dir > 0 ? 1 : 8)) % 9;
         g_cfg.deadzone = k ? k * 5 : -1; break; }
     case IT_SKIP: g_cfg.skip_intro = (g_cfg.skip_intro + (dir > 0 ? 1 : SKIP_COUNT - 1)) % SKIP_COUNT; break;
+    case IT_PAD1: g_cfg.pad1 = !g_cfg.pad1; break;
     case IT_PAD2: g_cfg.pad2 = (g_cfg.pad2 + (dir > 0 ? 1 : 2)) % 3; break;
     default: return;
     }

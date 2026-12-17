@@ -504,6 +504,29 @@
       }
     },
     {
+      "id": "pad1",
+      "label": "Player 1 gamepad",
+      "group": "Controls",
+      "help": "If your controller does nothing, try 'Second gamepad': some PCs (Steam Input, an adapter plus a cable) show one pad twice.",
+      "choices": [
+        {
+          "label": "First gamepad",
+          "set": {
+            "pad1": "gamepad1"
+          }
+        },
+        {
+          "label": "Second gamepad",
+          "set": {
+            "pad1": "gamepad2"
+          }
+        }
+      ],
+      "defaults": {
+        "pad1": "gamepad1"
+      }
+    },
+    {
       "id": "pad2",
       "label": "Player 2",
       "group": "Controls",
