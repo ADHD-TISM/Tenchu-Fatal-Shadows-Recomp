@@ -344,6 +344,16 @@ AI void vu_stall_cycles(vu_t *v, int r, int vu) {
     (void)vu;
 }
 
+/* a WAITQ/WAITP pair stalls before its upper op issues, so the upper sees the new Q (Tenchu's VU0
+   collision program, 0x488 "mulq.x vf13, vf2, q | waitq": with the old Q the ray hit came out on the
+   wrong side of the ray and the camera pulled in to ~130 units at walls and fences) */
+AI void pre_wait(vu_t *v, u32 hi, u32 lo, int vu) {
+    if ((hi & 0x80000000u) || (lo >> 25) != 0x40 || (lo & 63) < 0x3c) return;
+    int x = ((lo >> 4) & 0x7c) | (lo & 3);
+    if (x == 0x3b && v->q_wait) vu_stall_cycles(v, v->q_wait, vu);
+    else if (x == 0x7b && v->p_wait) vu_stall_cycles(v, v->p_wait, vu);
+}
+
 /* returns 1 with *target set when the op branches */
 AI int lower(vu_t *v, u32 w, u32 pc, u32 *target, int vu) {
     int op = w >> 25, dest = (w >> 21) & 15, it = (w >> 16) & 31, is = (w >> 11) & 31, id = (w >> 6) & 31;
@@ -460,7 +470,7 @@ AI int lower(vu_t *v, u32 w, u32 pc, u32 *target, int vu) {
 #define VU_PAIR_JRG(P, LO, HI, FL, CL, OK) VU_PAIR_G(P, LO, HI, FL, CL, OK)
 #define VU_PAIR_G(P, LO, HI, FL, CL, OK) do {                                        \
         upres up_; u32 tg_ = 0; int br_ = 0;                                         \
-        upper(v, (HI), &up_, (CL));                                                  \
+        pre_wait(v, (HI), (LO), 1); upper(v, (HI), &up_, (CL));                      \
         if ((HI) & 0x80000000u) IP(v)->u = (LO);                                      \
         else br_ = lower(v, (LO), (P), &tg_, 1);                                     \
         upper_commit_fl(v, &up_, (FL) || (VU_FLAG_LAT > 0 && VU_FLAG_LAT != 4)); clip_tick(v); \
@@ -484,7 +494,7 @@ AI int lower(vu_t *v, u32 w, u32 pc, u32 *target, int vu) {
  * work and the Q/P countdowns remain; it falls through to the next pair */
 #define VU_PAIR_PLAIN(P, LO, HI, FL, CL) do {                                        \
         upres up_; u32 tg_ = 0;                                                      \
-        upper(v, (HI), &up_, (CL));                                                  \
+        pre_wait(v, (HI), (LO), 1); upper(v, (HI), &up_, (CL));                      \
         if ((HI) & 0x80000000u) IP(v)->u = (LO);                                      \
         else (void)lower(v, (LO), (P), &tg_, 1);                                     \
         upper_commit_fl(v, &up_, (FL) || (VU_FLAG_LAT > 0 && VU_FLAG_LAT != 4)); clip_tick(v); \
