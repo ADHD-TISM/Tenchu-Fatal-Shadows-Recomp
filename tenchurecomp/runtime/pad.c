@@ -626,6 +626,12 @@ static int read_host(int port, pad_in *p) {
         l = KB(CFG_RS_LEFT); r = KB(CFG_RS_RIGHT); u = KB(CFG_RS_UP); d = KB(CFG_RS_DOWN);
         if (l || r) p->rx = stick(l, r);
         if (u || d) p->ry = stick(u, d);
+        extern int gsgl_mouse_captured(void); extern volatile LONG g_mouse_dx, g_mouse_dy;
+        if (gsgl_mouse_captured()) {   /* mouse look: this frame's movement as a right-stick push */
+            long mx = InterlockedExchange(&g_mouse_dx, 0) * (long)g_cfg.mouse_sens, my = InterlockedExchange(&g_mouse_dy, 0) * (long)g_cfg.mouse_sens;
+            if (mx) p->rx = (u8)(mx < -128 ? 0 : mx > 127 ? 255 : 128 + mx);
+            if (my) p->ry = (u8)(my < -128 ? 0 : my > 127 ? 255 : 128 + my);
+        }
 #undef KB
 #undef K
     }

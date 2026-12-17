@@ -50,6 +50,8 @@ typedef struct {
     int gamepad;            /* 0 = ignore gamepads */
     int deadzone;           /* stick dead zone in percent, -1 = XInput's own values */
     int rumble;             /* 1 = gamepad vibration when the game asks for it */
+    int mouse_look;         /* 1 = a click in the window captures the mouse; its movement turns the right stick (camera) */
+    int mouse_sens;         /* mouse_look: stick units per mouse count per frame, 1-50 */
     int pad2;               /* player 2 (port 2): 0 off, 1 second XInput pad, 2 first XInput pad (keyboard stays player 1) */
     int keys[CFG_NKEYS][2]; /* virtual-key codes, 0 = none */
     int padmap[CFG_NKEYS][2]; /* PS_ inputs per PS2 control, PS_NONE = none */

@@ -219,6 +219,20 @@ int menu_on_key(WPARAM vk, LPARAM l); int menu_save_pending(void);
 int log_frames_ok(void);   /* kernel.c: log_level verbose keeps frame-timing lines to a few a second */
 extern volatile LONG g_shot_request; void screenshot_save(u32 *pix, int w, int h, int bgra, int flip);
 static volatile int close_pending;   /* WM_CLOSE seen; gsgl_pump acts on it */
+/* mouse look (tenchu.ini mouse_look): a left click in the window captures the mouse (hidden, kept inside the
+   window); raw mouse movement is added up here and pad.c turns it into the right stick. Esc (the in-game menu),
+   another window in front, or mouse_look 0 lets it go. */
+static int mouse_cap;
+volatile LONG g_mouse_dx, g_mouse_dy;
+int gsgl_mouse_captured(void) { return mouse_cap; }
+static void mouse_clip(HWND h) { RECT r; GetClientRect(h, &r); MapWindowPoints(h, NULL, (POINT *)&r, 2); ClipCursor(&r); }
+static void mouse_capture(HWND h, int on) {
+    if (on == mouse_cap) return;
+    mouse_cap = on;
+    if (on) { mouse_clip(h); while (ShowCursor(FALSE) >= 0) {} }
+    else { ClipCursor(NULL); while (ShowCursor(TRUE) < 0) {} }
+    InterlockedExchange(&g_mouse_dx, 0); InterlockedExchange(&g_mouse_dy, 0);
+}
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_KEYDOWN:
@@ -233,6 +247,17 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (menu_on_key(w, l)) return 0;   /* Esc opens the in-game menu; while open it takes the keys */
         break;
     case WM_SYSKEYDOWN: if (w == VK_RETURN && (l & (1 << 29))) { set_fullscreen(h, !is_full); return 0; } break;
+    case WM_LBUTTONDOWN: { extern volatile int g_menu_visible; if (g_cfg.mouse_look && !g_menu_visible) mouse_capture(h, 1); return 0; }
+    case WM_KILLFOCUS: mouse_capture(h, 0); break;
+    case WM_INPUT:
+        if (mouse_cap) {
+            RAWINPUT ri; UINT sz = sizeof ri;
+            if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
+                ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+                InterlockedExchangeAdd(&g_mouse_dx, ri.data.mouse.lLastX); InterlockedExchangeAdd(&g_mouse_dy, ri.data.mouse.lLastY);
+            }
+        }
+        break;
     case WM_CLOSE:   /* handled by gsgl_pump: this message can arrive while the EE waits for the
                         graphics thread (a sent message), where exit()'s atexit gst_sync would wait for
                         that same thread (Codex) */
@@ -333,6 +358,10 @@ static void handle_close(void) {
 void gsgl_pump(void) {
     MSG m;
     while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
+    if (mouse_cap) {   /* let go for the menu or another window; follow window moves and full screen */
+        extern volatile int g_menu_visible;
+        if (g_menu_visible || !g_cfg.mouse_look || GetForegroundWindow() != wnd) mouse_capture(wnd, 0); else mouse_clip(wnd);
+    }
     if (close_pending) { close_pending = 0; handle_close(); }
 }
 
@@ -2592,6 +2621,7 @@ int gsgl_init(int show_window, int scale) {
     wnd = CreateWindowA("tenchurecomp", title, WS_OVERLAPPEDWINDOW | (shown ? WS_VISIBLE : 0),
                         x, y, ww, wh, NULL, NULL, wc.hInstance, NULL);
     if (!wnd) return 0;
+    { RAWINPUTDEVICE rid = { 1, 2, 0, wnd }; if (!RegisterRawInputDevices(&rid, 1, sizeof rid)) LOG("gs: no raw mouse input (mouse look off)\n"); }
     { extern volatile DWORD g_wnd_thread; g_wnd_thread = GetCurrentThreadId(); }   /* gsthread.c: its waits serve sent messages */
     if (shown && g_cfg.fullscreen) set_fullscreen(wnd, 1);
     if (g_vkdev) {   /* Vulkan draws: no OpenGL at all */

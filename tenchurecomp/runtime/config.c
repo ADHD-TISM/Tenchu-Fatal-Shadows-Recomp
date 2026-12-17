@@ -9,7 +9,7 @@ int g_gs_thread_cfg = 1;   /* gsthread.c: 0 = graphics on the EE thread */
 
 bmx2_cfg g_cfg = {
     .scale = 0, .window_w = 0, .window_h = 0, .fullscreen = 0, .stretch = 0, .filter = FILTER_SMOOTH,
-    .frame_limit = 1, .vsync = 1, .gamepad = 1, .deadzone = -1, .pad2 = 1, .rumble = 1,
+    .frame_limit = 1, .vsync = 1, .gamepad = 1, .deadzone = -1, .pad2 = 1, .rumble = 1, .mouse_look = 1, .mouse_sens = 4,
     .keys = {
         [CFG_UP] = { VK_UP }, [CFG_DOWN] = { VK_DOWN }, [CFG_LEFT] = { VK_LEFT }, [CFG_RIGHT] = { VK_RIGHT },
         [CFG_START] = { VK_RETURN }, [CFG_SELECT] = { VK_BACK, VK_RSHIFT },
@@ -208,6 +208,8 @@ static void set(const char *k, char *v, int line) {
         }
     }
     else if (!_stricmp(k, "gamepad")) g_cfg.gamepad = as_bool(v);
+    else if (!_stricmp(k, "mouse_look")) g_cfg.mouse_look = as_bool(v);
+    else if (!_stricmp(k, "mouse_sens")) number(v, 1, 50, &g_cfg.mouse_sens);
     else if (!_stricmp(k, "deadzone")) { if (!_stricmp(v, "default")) g_cfg.deadzone = -1; else number(v, 0, 50, &g_cfg.deadzone); }
     else if (!_stricmp(k, "widescreen")) g_cfg.widescreen = !_stricmp(v, "21:9") ? WS_21_9 : !_stricmp(v, "32:9") ? WS_32_9
                                                   : !_stricmp(v, "16:9") || as_bool(v) ? WS_16_9 : WS_OFF;
