@@ -222,7 +222,7 @@ static volatile int close_pending;   /* WM_CLOSE seen; gsgl_pump acts on it */
 /* mouse look (tenchu.ini mouse_look): a left click in the window captures the mouse (hidden, kept inside the
    window); raw mouse movement is added up here and pad.c turns it into the right stick. Esc (the in-game menu),
    another window in front, or mouse_look 0 lets it go. */
-static int mouse_cap;
+static int mouse_cap, mouse_raw;   /* mouse_raw: raw mouse input registered (capture only then) */
 volatile LONG g_mouse_dx, g_mouse_dy;
 int gsgl_mouse_captured(void) { return mouse_cap; }
 static void mouse_clip(HWND h) { RECT r; GetClientRect(h, &r); MapWindowPoints(h, NULL, (POINT *)&r, 2); ClipCursor(&r); }
@@ -247,7 +247,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (menu_on_key(w, l)) return 0;   /* Esc opens the in-game menu; while open it takes the keys */
         break;
     case WM_SYSKEYDOWN: if (w == VK_RETURN && (l & (1 << 29))) { set_fullscreen(h, !is_full); return 0; } break;
-    case WM_LBUTTONDOWN: { extern volatile int g_menu_visible; if (g_cfg.mouse_look && !g_menu_visible) mouse_capture(h, 1); return 0; }
+    case WM_LBUTTONDOWN: { extern volatile int g_menu_visible; if (g_cfg.mouse_look && mouse_raw && !g_menu_visible) mouse_capture(h, 1); return 0; }
     case WM_KILLFOCUS: mouse_capture(h, 0); break;
     case WM_INPUT:
         if (mouse_cap) {
@@ -345,6 +345,7 @@ int gsgl_has_focus(void) { return wnd && shown && GetForegroundWindow() == wnd; 
 static void handle_close(void) {
     static int asking;   /* the box pumps messages: a second close while it is up is ignored */
     if (asking) return;
+    mouse_capture(wnd, 0);   /* give the cursor back before any box or exit */
     LOG("gs: window closed\n");
     if (menu_save_pending() < 0) {
         asking = 1;
@@ -2633,7 +2634,7 @@ int gsgl_init(int show_window, int scale) {
     wnd = CreateWindowA("tenchurecomp", title, WS_OVERLAPPEDWINDOW | (shown ? WS_VISIBLE : 0),
                         x, y, ww, wh, NULL, NULL, wc.hInstance, NULL);
     if (!wnd) return 0;
-    { RAWINPUTDEVICE rid = { 1, 2, 0, wnd }; if (!RegisterRawInputDevices(&rid, 1, sizeof rid)) LOG("gs: no raw mouse input (mouse look off)\n"); }
+    { RAWINPUTDEVICE rid = { 1, 2, 0, wnd }; mouse_raw = RegisterRawInputDevices(&rid, 1, sizeof rid); if (!mouse_raw) LOG("gs: no raw mouse input (mouse look off)\n"); }
     { extern volatile DWORD g_wnd_thread; g_wnd_thread = GetCurrentThreadId(); }   /* gsthread.c: its waits serve sent messages */
     if (shown && g_cfg.fullscreen) set_fullscreen(wnd, 1);
     if (g_vkdev) {   /* Vulkan draws: no OpenGL at all */

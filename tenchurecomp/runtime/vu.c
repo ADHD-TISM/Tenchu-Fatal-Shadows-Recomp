@@ -635,7 +635,7 @@ static void vu_interp_state(vu_t *v, u32 pc, int n, int end_after, int branch_pe
             while (cyc < need) { vu_pipe_cycle(v); cyc++; }
         }
         upres up;
-        pre_wait(v, hi, lo, !!ui); upper(v, hi, &up, 0);
+        cyc += (u64)pre_wait(v, hi, lo, !!ui); upper(v, hi, &up, 0);
         u32 target = 0; int br = 0;
         if (hi & 0x80000000u) { IP(v)->u = lo; }               /* I bit: lower word is the I constant */
         else br = lower(v, lo, pc, &target, n);

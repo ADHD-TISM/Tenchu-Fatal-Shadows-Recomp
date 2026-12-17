@@ -116,7 +116,7 @@ int path3_vif_mask(int masked) {
     /* the mask is a level: a second MSKPATH3 0 with no MSKPATH3 1 between lets nothing more through.
        Tenchu's list unmasks twice in a row near its start; counting both put every later texture two
        objects early, so the water surface drew with the next object's texture (coloured blobs) */
-    if (p3_unmasked) return 0;
+    if (p3_unmasked && ch2_pending()) return 0;   /* a chain not kicked yet still gets its rendezvous below (Codex) */
     p3_unmasked = 1;
 
     if (ch2_pending()) {

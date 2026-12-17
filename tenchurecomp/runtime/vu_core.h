@@ -347,11 +347,12 @@ AI void vu_stall_cycles(vu_t *v, int r, int vu) {
 /* a WAITQ/WAITP pair stalls before its upper op issues, so the upper sees the new Q (Tenchu's VU0
    collision program, 0x488 "mulq.x vf13, vf2, q | waitq": with the old Q the ray hit came out on the
    wrong side of the ray and the camera pulled in to ~130 units at walls and fences) */
-AI void pre_wait(vu_t *v, u32 hi, u32 lo, int vu) {
-    if ((hi & 0x80000000u) || (lo >> 25) != 0x40 || (lo & 63) < 0x3c) return;
+AI int pre_wait(vu_t *v, u32 hi, u32 lo, int vu) {   /* returns the cycles stalled (vu.c's VU_STALL counter) */
+    if ((hi & 0x80000000u) || (lo >> 25) != 0x40 || (lo & 63) < 0x3c) return 0;
     int x = ((lo >> 4) & 0x7c) | (lo & 3);
-    if (x == 0x3b && v->q_wait) vu_stall_cycles(v, v->q_wait, vu);
-    else if (x == 0x7b && v->p_wait) vu_stall_cycles(v, v->p_wait, vu);
+    int r = x == 0x3b ? v->q_wait : x == 0x7b ? v->p_wait : 0;
+    if (r) vu_stall_cycles(v, r, vu);
+    return r;
 }
 
 /* returns 1 with *target set when the op branches */
