@@ -113,6 +113,10 @@ static void path3_one_packet(void) {
 int path3_vif_mask(int masked) {
     { extern int g_log_vif; if (g_log_vif) LOG("p3: MSKPATH3 %d, ch2 %s\n", masked, ch2_pending() ? "waiting" : "idle"); }
     if (masked) { p3_unmasked = 0; return 0; }
+    /* the mask is a level: a second MSKPATH3 0 with no MSKPATH3 1 between lets nothing more through.
+       Tenchu's list unmasks twice in a row near its start; counting both put every later texture two
+       objects early, so the water surface drew with the next object's texture (coloured blobs) */
+    if (p3_unmasked) return 0;
     p3_unmasked = 1;
 
     if (ch2_pending()) {
