@@ -1882,7 +1882,12 @@ static void gsgl_flush_(void) {
 
     static int no_wrap = -1; if (no_wrap < 0) no_wrap = getenv("GS_NO_WRAP") != 0;   /* GS_NO_WRAP=1: clamp as before (comparison) */
     int wrap = st.abe && !st.colclamp && !no_wrap;
-    int merge = (g_vkdev || wprog) && (wrap || bitmask);
+    /* a blend factor above 1 (the GS allows up to 2): D = A with B = 0 gives (1 + factor), and FIX > 0x80.
+       A fixed-point target clamps blend factors to 1 (GL and Vulkan), so these go through the float copy too.
+       Tenchu's water caustics, (Cd - 0) * As + Cd, brightened nothing without it */
+    int big = st.abe && ((st.alpha_a == 1 && st.alpha_d == 1 && st.alpha_b != 1) || (st.alpha_a == 0 && st.alpha_d == 0 && st.alpha_b != 0) ||
+                         (st.alpha_c == 2 && st.alpha_fix > 0x80));
+    int merge = (g_vkdev || wprog) && (wrap || bitmask || big);
     if (merge) {
         wrap_begin(t, bitmask != 0, srect);
         B.color = wrap_tex;   /* the batch goes into the float copy; the viewport stays the target's */
