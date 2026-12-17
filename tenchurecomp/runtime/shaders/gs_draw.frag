@@ -116,7 +116,11 @@ void main() {
   if (u_afail_pass == 0 && !pass) discard;
   if (u_afail_pass == 1 && pass) discard;
   float aout = (u_fba == 1 && col.a < 128.0) ? col.a + 128.0 : col.a;
-  if (u_abe == 1 && !(u_pabe == 1 && col.a < 128.0)) {
+  if ((u_pabe & 2) != 0) {
+    float da = floor(texelFetch(u_dstc, ivec2(gl_FragCoord.xy), 0).a * 255.0 + 0.5);
+    if ((da >= 128.0) != ((u_pabe & 4) != 0)) discard;
+  }
+  if (u_abe == 1 && !((u_pabe & 1) == 1 && col.a < 128.0)) {
     float ad = u_dstread == 1 ? floor(texelFetch(u_dstc, ivec2(gl_FragCoord.xy), 0).a * 255.0 + 0.5) : 128.0;
     float f = u_csel == 0 ? col.a / 128.0 : (u_csel == 2 ? u_fix / 128.0 : ad / 128.0);
     float ks = float(u_abd.x) * f + float(u_abd.y);

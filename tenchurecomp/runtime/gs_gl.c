@@ -521,7 +521,11 @@ static const char *fs_src =
     "  if (u_afail_pass == 0 && !pass) discard;\n"
     "  if (u_afail_pass == 1 && pass) discard;\n"
     "  float aout = (u_fba == 1 && col.a < 128.0) ? col.a + 128.0 : col.a;\n"
-    "  if (u_abe == 1 && !(u_pabe == 1 && col.a < 128.0)) {\n"
+    "  if ((u_pabe & 2) != 0) {\n"   /* DATE: the destination's alpha bit 7 must equal DATM (bit 2) */
+    "    float da = floor(texelFetch(u_dstc, ivec2(gl_FragCoord.xy), 0).a * 255.0 + 0.5);\n"
+    "    if ((da >= 128.0) != ((u_pabe & 4) != 0)) discard;\n"
+    "  }\n"
+    "  if (u_abe == 1 && !((u_pabe & 1) == 1 && col.a < 128.0)) {\n"
     "    float ad = u_dstread == 1 ? floor(texelFetch(u_dstc, ivec2(gl_FragCoord.xy), 0).a * 255.0 + 0.5) : 128.0;\n"
     "    float f = u_csel == 0 ? col.a / 128.0 : (u_csel == 2 ? u_fix / 128.0 : ad / 128.0);\n"
     "    float ks = float(u_abd.x) * f + float(u_abd.y);\n"
@@ -1479,12 +1483,12 @@ static void gl_dev_draw_batch(const dev_batch *b, const gs_vertex *v, u32 n) {
     U3f(U.fogcol, u->fogcol[0], u->fogcol[1], u->fogcol[2]);
     U1i(U.fba, u->fba);
     U1i(U.snap, u->snap);
+    U1i(U.pabe, u->pabe);   /* PABE, and DATE/DATM in bits 1-2: DATE is read with or without blending */
+    U1i(U.dstread, b->dst != 0);
+    if (b->dst) { cglActiveTexture(GL_TEXTURE0 + 7); cglBindTexture(GL_TEXTURE_2D, b->dst); cglActiveTexture(GL_TEXTURE0); }
     if (b->blend) {
         U1i(U.abe, 1);
         U1i(U.csel, u->csel);
-        U1i(U.pabe, u->pabe);
-        U1i(U.dstread, b->dst != 0);
-        if (b->dst) { cglActiveTexture(GL_TEXTURE0 + 7); cglBindTexture(GL_TEXTURE_2D, b->dst); cglActiveTexture(GL_TEXTURE0); }
         U4i(U.abd, u->abd[0], u->abd[1], u->abd[2], u->abd[3]);
         U2i(U.sgn, u->sgn[0], u->sgn[1]);
         U1f(U.fix, u->fix);
@@ -1632,6 +1636,20 @@ static void rects_to_pixels(gs_vertex *v, u32 n) {   /* corners to whole GS pixe
             q[k].s = o[k].s + sx * dx + sy * dy; q[k].t = o[k].t + tx * dx + ty * dy;
         }
     }
+}
+/* a copy of the target's scissor rectangle, taken before the batch: the shader reads the destination's alpha
+   from it (ALPHA C = Ad, DATE); GL u_dstc on unit 7, Vulkan the draw record's t1.w */
+static dtex dst_copy(target *t, const int *srect) {
+    static dtex adst; static int adst_w, adst_h;
+    int w = (int)(t->w * S), h = TH * S;
+    if (!adst || w > adst_w || h > adst_h) {
+        if (adst) dev_tex_free(adst);
+        adst_w = w > adst_w ? w : adst_w; adst_h = h > adst_h ? h : adst_h;
+        adst = dev_tex_new(adst_w, adst_h, DF_RGBA8);
+    }
+    dev_copy_rect(t->tex, srect[0], srect[1], adst, srect[0], srect[1], srect[2], srect[3]);
+    n_ad_copies++;
+    return adst;
 }
 static void gsgl_flush_(void) {
     if (!have) return;
@@ -1865,20 +1883,15 @@ static void gsgl_flush_(void) {
                The shader reads it from a copy of the target's scissor rectangle, taken before the batch (a
                batch that changes alpha under itself sees the old value). GL: u_dstc on unit 7; Vulkan: the
                copy's array index in the draw record (t1.w). */
-            {
-                static dtex adst; static int adst_w, adst_h;
-                int w = (int)(t->w * S), h = TH * S;
-                if (!adst || w > adst_w || h > adst_h) {
-                    if (adst) dev_tex_free(adst);
-                    adst_w = w > adst_w ? w : adst_w; adst_h = h > adst_h ? h : adst_h;
-                    adst = dev_tex_new(adst_w, adst_h, DF_RGBA8);
-                }
-                dev_copy_rect(t->tex, srect[0], srect[1], adst, srect[0], srect[1], srect[2], srect[3]);
-                B.dst = adst; n_ad_copies++;
-            }
+            B.dst = dst_copy(t, srect);
         }
     }
-    if (st.date) { static int once; if (!once++) LOG("gs: destination alpha test not supported\n"); }
+    if (st.date && st.fpsm == PSMCT32) {   /* DATE: pixels pass only where the destination's alpha bit 7 equals DATM
+                                             (Tenchu lays its water ripple back over the screen only where the water
+                                             set that bit); the shader reads it from the same copy as Ad */
+        u->pabe = (st.abe ? st.pabe : 0) | 2 | (st.datm ? 4 : 0);
+        if (!B.dst) B.dst = dst_copy(t, srect);
+    }
 
     static int no_wrap = -1; if (no_wrap < 0) no_wrap = getenv("GS_NO_WRAP") != 0;   /* GS_NO_WRAP=1: clamp as before (comparison) */
     int wrap = st.abe && !st.colclamp && !no_wrap;
