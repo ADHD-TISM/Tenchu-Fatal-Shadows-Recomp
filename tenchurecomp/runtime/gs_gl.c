@@ -1891,10 +1891,22 @@ static void gsgl_flush_(void) {
 
     ft_state += __rdtsc() - tc0; tc0 = __rdtsc();
     B.lines = st.prim == 1;
+    const gs_vertex *dv = vb;
+    if (B.lines && S > 1) {   /* upscaled: a GS line is one GS pixel thick, so draw it as a quad S rows (or columns) wide.
+                                 A one-pixel GL line covered 1 row of S: Tenchu's water ripple (224 lines of the
+                                 picture, each shifted) left the other rows unshifted, as stripes */
+        static gs_vertex q[MAXV * 3]; u32 m = 0;
+        for (u32 i = 0; i + 1 < n; i += 2) {
+            gs_vertex a = vb[i], b = vb[i + 1], a2 = a, b2 = b;
+            if (fabsf(b.x - a.x) >= fabsf(b.y - a.y)) { a2.y += 1.0f; b2.y += 1.0f; } else { a2.x += 1.0f; b2.x += 1.0f; }
+            q[m++] = a; q[m++] = b; q[m++] = a2; q[m++] = b; q[m++] = b2; q[m++] = a2;
+        }
+        dv = q; n = m; B.lines = 0;
+    }
     /* alpha test: pass 1 draws what passes; pass 2 what fails, with AFAIL's masks */
     int two = st.atst != 1 && st.afail != 0;
     B.pass0 = st.atst != 0 || !two; B.pass1 = two; B.afail = (int)st.afail;
-    dev_draw_batch(&B, vb, n);
+    dev_draw_batch(&B, dv, n);
     if (merge) wrap_end(t, cm, wrap, bitmask, bitmask != 0);
     t->dirty = 1; t->clean = 0;
     ft_draw += __rdtsc() - tc0;
