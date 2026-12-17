@@ -290,8 +290,8 @@ static void ws_camera(void) {
  * The main view's clip box (512.0f wide at 0x12f738, a lui the recompiler hands to ws_clip_width)
  * grows by the same factor, or the sides would stay empty. Where to look came from the PCSX2
  * community widescreen patch for this disc (it writes 0.75 and 684.0). Called each vblank (kernel.c). */
-static float ws_xaspect(void) {
-    int mode = ws_mode(); if (mode == WS_OFF) return 1.0f;
+static float ws_xaspect(void) {   /* the shape on screen: the title's 3D curtains are drawn behind a 4:3 picture */
+    int mode = ws_active(); if (mode == WS_OFF) return 1.0f;
     int an, ad; ws_aspect(mode, &an, &ad);
     return (4.0f * ad) / (3.0f * an);
 }

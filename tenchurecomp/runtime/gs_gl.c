@@ -1520,6 +1520,51 @@ static void gsgl_flush_(void);
 void gsgl_flush(void) {
     u64 _c = __rdtsc(); gsgl_flush_(); g_tw[5] += __rdtsc() - _c;
 }
+/* Wide pictures (16:9, 21:9, 32:9): the 3D view is drawn narrower for the wider picture (main.c ws_sync), the
+ * 2D drawing (HUD, the game's pause text) is not and would be stretched with the frame. So it is squeezed towards
+ * the middle by what the picture is wider than 4:3, and keeps its shape there. Only while the picture is wide
+ * (ws_active: the 3D view is up); the title, menus and story pages are shown at 4:3.
+ * 2D is: flat (Q = 1 everywhere), no depth test or one depth for the whole batch, into a buffer as wide as the
+ * screen. Left as they are: full-width pieces (backgrounds, fades), untextured full-height strips (screen clears)
+ * and copies of render targets. From the WRC runtime (squeeze_hud). */
+static u32 shown_w = 512, shown_h = 224;   /* present_rect_ */
+/* the picture's shape for a whole frame: read from the EE side once per present (gsgl_present_rect), so the
+   HUD of a frame and the picture it is shown in agree when the shape changes (Codex) */
+static int frame_ws = -1;
+static int frame_shape(void) { int ws_active(void); return frame_ws < 0 ? ws_active() : frame_ws; }
+static float hud_factor(void) {
+    void ws_aspect(int, int *, int *);
+    int mode = frame_shape();
+    if (g_cfg.stretch || mode == WS_OFF) return 1.0f;
+    int an, ad; ws_aspect(mode, &an, &ad);
+    return (4.0f * ad) / (3.0f * an);
+}
+static void squeeze_hud(gs_draw_state *st, gs_vertex *v, u32 n, u32 width, float k) {
+    if ((st->prim != 1 && st->prim != 2) || width != (shown_w + 63) / 64 * 64) return;   /* Tenchu shows 510 of its 512 */
+    /* perspective: a 3D batch. Without a texture and without a depth test q is left over */
+    if (st->tme || st->ztst != 1) for (u32 i = 0; i < n; i++) if (v[i].q != 1.0f) return;
+    if (st->ztst != 1) for (u32 i = 1; i < n; i++) if (v[i].z != v[0].z) return;   /* many depths: particles in the scene */
+    u32 per = st->prim == 2 ? 3 : 2;
+    float cx = 0.5f * shown_w;
+    float view_h = fminf((float)shown_h, (float)(st->scy1 - st->scy0 + 1));
+    int moved = 0, kept = 0;
+    for (u32 i = 0; i + per <= n; i += per) {   /* piece by piece: one batch may hold text and full-width bars */
+        float x0 = v[i].x, x1 = v[i].x, y0 = v[i].y, y1 = v[i].y;
+        for (u32 j = 1; j < per; j++) {
+            x0 = fminf(x0, v[i + j].x); x1 = fmaxf(x1, v[i + j].x); y0 = fminf(y0, v[i + j].y); y1 = fmaxf(y1, v[i + j].y);
+        }
+        /* a full-width strip of a paletted bitmap, a line or two tall, is text: the pause menu's lines */
+        int text_strip = st->tme && (st->tpsm & 0x7) >= 3 && st->tbw == st->fbw && y1 - y0 < 0.25f * view_h;   /* a bitmap as wide as the frame */
+        if ((x1 - x0 >= 0.97f * shown_w && !text_strip) || (!st->tme && y1 - y0 >= 0.97f * view_h)) { kept = 1; continue; }
+        for (u32 j = 0; j < per; j++) v[i + j].x = cx + (v[i + j].x - cx) * k;
+        moved = 1;
+    }
+    /* a HUD window that clips what it draws moves with it */
+    if (moved && !kept && st->scx1 < shown_w && (st->scx0 > 0 || st->scx1 + 1 < shown_w)) {
+        st->scx0 = (u32)floorf(cx + ((float)st->scx0 - cx) * k);
+        st->scx1 = (u32)(ceilf(cx + ((float)st->scx1 + 1.0f - cx) * k) - 1.0f);
+    }
+}
 /* the helpers of "2D layers at 1x" (gsgl_flush_) */
 static void box3(const gs_vertex *q, float *b) {   /* x0, y0, x1, y1 */
     b[0] = fminf(q[0].x, fminf(q[1].x, q[2].x)); b[1] = fminf(q[0].y, fminf(q[1].y, q[2].y));
@@ -1617,6 +1662,13 @@ static void gsgl_flush_(void) {
     if (!is_color_psm(st.fpsm)) {
         static int once; if (!once++) LOG("gs: draw to frame psm %x not supported\n", st.fpsm);
         return;
+    }
+    {   /* HUD and pause text keep their shape at wide screens (squeeze_hud). First: the culling, the rows and the
+           1x snap below must see where the pieces end up */
+        float k = hud_factor(); u32 ty;
+        /* not a drawn picture of the screen; a narrower one is an atlas the game composed (the pause menu's lines) */
+        if (k < 1.0f && !(st.tme && st.tbw == st.fbw && is_color_psm(st.tpsm) && find_target(st.tbp, st.tbw, st.tpsm, &ty)))
+            squeeze_hud(&st, vb, n, st.fbw * 64, k);
     }
     /* bounding box: a batch wholly outside the scissor draws nothing, so it is
      * dropped before its texture is looked up (no decode, no write-back) */
@@ -2123,6 +2175,7 @@ void gsgl_present_rect(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u32 h
     if (ft_from == ~0ull) ft_from = getenv("FT_FROM") ? strtoull(getenv("FT_FROM"), 0, 10) : 0;
     if (g_frame == ft_from) { memset(g_tw, 0, sizeof g_tw); ft_tex = ft_state = ft_draw = ft_present = n_selfcopy = 0; ft_from_cyc = __rdtsc(); }
     u64 c = __rdtsc(); present_rect_(fbp, fbw, psm, dbx, dby, w, h); ft_present += __rdtsc() - c;
+    { int ws_active(void); frame_ws = ws_active(); }   /* the next frame's shape */
 }
 /* a new internal resolution (in-game menu): every target gives its drawing back
  * to GS memory and goes, depth buffers too; they come back at the new scale
@@ -2142,7 +2195,7 @@ static int fsr_applies(float in_w, float in_h, int out_w, int out_h) { return ou
  * The display is 512 x 224 GS pixels, so the lines decide: 1440 lines of picture need 7x, 960 need 5x. */
 static int match_scale(int cw, int ch) {
     int ws_active(void); void ws_aspect(int, int *, int *);
-    int an, ad; ws_aspect(ws_active(), &an, &ad);
+    int an, ad; ws_aspect(frame_shape(), &an, &ad);
     int vw = cw, vh = cw * ad / an;
     if (vh > ch) { vh = ch; vw = ch * an / ad; }
     if (g_cfg.stretch) { vw = cw; vh = ch; }
@@ -2217,6 +2270,7 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
         }
         if (t) {
             src = t->tex;
+            shown_w = w; shown_h = h;
             u0 = (float)dbx / t->w; u1 = (float)(dbx + w) / t->w;
             v0 = (float)(dby + yoff) / TH; v1 = (float)(dby + yoff + h) / TH;
             if (shot) {
@@ -2258,7 +2312,7 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
     int cw = cr.right, ch = cr.bottom;
     if (g_vkdev) {
         int ws_active(void); void ws_aspect(int, int *, int *);
-        int an, ad; ws_aspect(ws_active(), &an, &ad);
+        int an, ad; ws_aspect(frame_shape(), &an, &ad);
         int vw = cw, vh = cw * ad / an;
         if (vh > ch) { vh = ch; vw = ch * an / ad; }
         if (g_cfg.stretch) { vw = cw; vh = ch; }
@@ -2312,7 +2366,7 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     if (src) {
         int ws_active(void); void ws_aspect(int, int *, int *);
-        int an, ad; ws_aspect(ws_active(), &an, &ad);   /* the shape the cameras were made for; once: the EE thread may change it */
+        int an, ad; ws_aspect(frame_shape(), &an, &ad);   /* the shape the cameras were made for; once: the EE thread may change it */
         int vw = cw, vh = cw * ad / an;
         if (vh > ch) { vh = ch; vw = ch * an / ad; }
         if (g_cfg.stretch) { vw = cw; vh = ch; }
