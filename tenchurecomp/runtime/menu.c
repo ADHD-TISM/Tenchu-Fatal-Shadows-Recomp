@@ -473,7 +473,8 @@ static int pad_actions(int *out, int max) {
     if (now & XB_DOWN && n < max) out[n++] = A_DOWN;
     if (now & XB_LEFT && n < max) out[n++] = A_LEFT;
     if (now & XB_RIGHT && n < max) out[n++] = A_RIGHT;
-    if (now & XB_A && n < max) out[n++] = A_OK;
+    if (now & XB_A && !(now & dirs) && n < max)   /* not on a row another pad moved to in the same poll (Codex) */
+        out[n++] = A_OK;
     if (now & XB_Y && page && n < max) out[n++] = A_CLEAR;
     if ((now & XB_B || ((CHORD(b2[0]) || CHORD(b2[1])) && now & (XB_BACK | XB_START))) && n < max) out[n++] = A_BACK;
     return n;

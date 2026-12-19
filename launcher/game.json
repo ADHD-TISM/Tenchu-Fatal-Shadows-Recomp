@@ -1,6 +1,6 @@
 {
  "comment": "Game profile for ps2launcher.py (the generic PS2 recomp launcher) and mkmanifest.py (writes recomplauncher.json). Everything game-specific lives here.",
- "launcher_version": "1",
+ "launcher_version": "2",
  "name": "Tenchu: Fatal Shadows",
  "program": "Tenchu Fatal Shadows",
  "runner": "python",
@@ -142,7 +142,7 @@
   [
    "pad2",
    "gamepad2",
-   "Player 2 (two-player mode): gamepad2 = the second gamepad, gamepad1 = the first (player 1 then uses the keyboard), off"
+   "Player 2 (two-player mode): gamepad2 = the one player 1 does not use, gamepad1 = player 1's (player 1 then uses the keyboard), off"
   ],
   [
    "log_level",
@@ -598,16 +598,16 @@
     "id": "pad2",
     "label": "Player 2",
     "group": "Controls",
-    "help": "For two-player modes. With 'First gamepad', player 1 uses the keyboard.",
+    "help": "For two-player modes. If player 2 takes player 1's gamepad, player 1 uses the keyboard.",
     "choices": [
      {
-      "label": "Second gamepad",
+      "label": "Other gamepad",
       "set": {
        "pad2": "gamepad2"
       }
      },
      {
-      "label": "First gamepad",
+      "label": "Player 1's gamepad",
       "set": {
        "pad2": "gamepad1"
       }

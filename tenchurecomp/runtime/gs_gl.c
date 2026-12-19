@@ -220,17 +220,17 @@ int log_frames_ok(void);   /* kernel.c: log_level verbose keeps frame-timing lin
 extern volatile LONG g_shot_request; void screenshot_save(u32 *pix, int w, int h, int bgra, int flip);
 static volatile int close_pending;   /* WM_CLOSE seen; gsgl_pump acts on it */
 /* mouse look (tenchu.ini mouse_look): a left click in the window captures the mouse (hidden, kept inside the
-   window); raw mouse movement is added up here and pad.c turns it into the right stick. Esc (the in-game menu),
+   window); raw mouse movement is added up here and pad.c turns the camera with it. Esc (the in-game menu),
    another window in front, or mouse_look 0 lets it go. */
 static int mouse_cap, mouse_raw;   /* mouse_raw: raw mouse input registered (capture only then) */
-volatile LONG g_mouse_dx, g_mouse_dy;
+volatile LONG g_mouse_dx, g_mouse_dy, g_mouse_releases;   /* releases: pad.c drops the held tilt */
 int gsgl_mouse_captured(void) { return mouse_cap; }
 static void mouse_clip(HWND h) { RECT r; GetClientRect(h, &r); MapWindowPoints(h, NULL, (POINT *)&r, 2); ClipCursor(&r); }
 static void mouse_capture(HWND h, int on) {
     if (on == mouse_cap) return;
     mouse_cap = on;
     if (on) { mouse_clip(h); while (ShowCursor(FALSE) >= 0) {} }
-    else { ClipCursor(NULL); while (ShowCursor(TRUE) < 0) {} }
+    else { InterlockedIncrement(&g_mouse_releases); ClipCursor(NULL); while (ShowCursor(TRUE) < 0) {} }
     InterlockedExchange(&g_mouse_dx, 0); InterlockedExchange(&g_mouse_dy, 0);
 }
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -1997,9 +1997,22 @@ static void gsgl_flush_(void) {
         static u32 cut[65]; u32 nc = overlap_runs(dv, n / 3, cut);
         for (u32 r = 0; r < nc; r++) {
             u32 a = cut[r], b = r + 1 < nc ? cut[r + 1] : n / 3;
-            if (r) {
-                if (merge) { wrap_end(t, cm, wrap, bitmask, bitmask != 0); wrap_begin(t, bitmask != 0, srect); B.color = wrap_tex; }
-                if (B.dst) B.dst = dst_copy(t, srect);   /* DATE or ALPHA C = Ad */
+            if (r) {   /* copy only the run's bounds (one pixel wider), inside the scissor: up to 63 copies a batch */
+                float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+                for (u32 k = a * 3; k < b * 3; k++) {
+                    if (dv[k].x < x0) x0 = dv[k].x; if (dv[k].x > x1) x1 = dv[k].x;
+                    if (dv[k].y < y0) y0 = dv[k].y; if (dv[k].y > y1) y1 = dv[k].y;
+                }
+                y0 += (float)yoff; y1 += (float)yoff;   /* vertices are target rows less yoff (the shader adds it) */
+                x0 = fmaxf(x0, -8.0f); y0 = fmaxf(y0, -8.0f); x1 = fminf(x1, 8192.0f); y1 = fminf(y1, 8192.0f);   /* no int overflow */
+                int rr[4] = { (int)floorf(x0 - 1) * S, (int)floorf(y0 - 1) * S, (int)ceilf(x1 + 1) * S, (int)ceilf(y1 + 1) * S };
+                if (rr[0] < srect[0]) rr[0] = srect[0]; if (rr[1] < srect[1]) rr[1] = srect[1];
+                if (rr[2] > srect[0] + srect[2]) rr[2] = srect[0] + srect[2]; if (rr[3] > srect[1] + srect[3]) rr[3] = srect[1] + srect[3];
+                rr[2] -= rr[0]; rr[3] -= rr[1];
+                if (rr[2] > 0 && rr[3] > 0) {
+                    if (merge) { wrap_end(t, cm, wrap, bitmask, bitmask != 0); wrap_begin(t, bitmask != 0, rr); B.color = wrap_tex; }
+                    if (B.dst) B.dst = dst_copy(t, rr);   /* DATE or ALPHA C = Ad */
+                }
             }
             dev_draw_batch(&B, dv + a * 3, (b - a) * 3);
         }

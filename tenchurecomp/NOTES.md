@@ -233,7 +233,7 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
     setup (fn 12f5c0) also runs behind the title and menus, so it is no sign. Shape changes
     are logged ("ws: picture ...").
   - Not checked: in-engine cutscenes, 32:9, the shape switch in a real window.
-- recomp_ee.py: WRC's HOOKS removed (none was a Tenchu function start).
+- recomp_ee.py: WRC's HOOKS removed (none was a Tenchu function start). One hook now: the camera's update, 0x001f02f0.
 
 ## RecompLauncher (2026-12-13)
 
@@ -313,6 +313,16 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
   100, guards 30-35). Mission 1 has 14 guards.
 - Camera: static struct at 0x004fcb90 (+0 eye, +0x20 forward, +0x40 look-at). The left stick is camera-relative:
   stick angle = wanted heading - camera yaw (lx = sin, ly = -cos); the right stick turns the camera.
+- Camera object (heap, first word = its function 0x001f02f0, word -0x18 = 0x100): +0x40 look-at, +0x50 eye,
+  +0xa8 yaw (radians). The right stick is cut to 8 steps (gp 0x47d870: -24176 rx .. -24173 ly, -24208 turn bits);
+  rx adds table 0x364820[step] times a hold counter (+0xc5) to the yaw, so the turn speeds up; centred, the yaw
+  eases 3.6% a frame towards Rin's heading (+0x54 of the player object at gp -23576) while she faces within 90 degrees of it. Pitch has
+  no field: ry turns the eye vector, and the game eases the elevation back. The static struct above is a copy.
+  Native mouse look (pad.c cam_look) writes the yaw and turns the eye with it; it holds the elevation after the first vertical move.
+  The game's pointer to the object is 0x00477d18 (gp -23384; 0 after the camera ends, 0x001f2ef0); the stick tilts 20 degrees either way
+  from the game's own 22.7 (2.7 to 42.7 in the open, 10.5 to 24.6 in the shrine); the mouse 3 to 69. cam_look writes only through it,
+  once per camera run (HOOKS counts them; the static struct's eye is no sign: near walls it is pulled off the object's), and drops the hold when the camera ends, jumps or stands still
+  (leaving a tutorial lesson keeps the same camera running behind the menu: 0x00477e0c is that menu while open).
 - Behaviour: go for the nearest guard alive; within 220 units (and 200 in height) face it and tap Square (stealth kills from behind
   happen by themselves). Paths: A* over a 256x256 grid of 50-unit cells (x -3200..+9600, z -9600..+3200 from the
   start); nothing is known at first. A failed step (Rin backs off 15 frames) is retried with a running jump (X held

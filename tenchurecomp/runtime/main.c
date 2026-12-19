@@ -326,7 +326,9 @@ void ee_bb(u32 a) {
 }
 
 int gs_rowcache_get(u32 bitblt, u32 x0, u32 y, u32 out[32]);
+u32 g_cam_runs;   /* runs of the game's camera update (fn 0x001f02f0): pad.c cam_look writes once per run */
 int ee_hook(u32 a) {
+    if (a == 0x001f02f0u) { g_cam_runs++; return 0; }
     if (a == 0x001609b0u || a == 0x001608a0u) { ws_camera(); return 0; }
     if (a == 0x0015abf0u) {   /* the game's fatal error: printf-style message, then an endless error screen */
         char msg[160]; u32 p = GW(4); int k = 0;

@@ -93,7 +93,9 @@ static int pad_active(const xi_state *x) {
    before it would wait out its retry delay after Resume; read every slot again now (misses kept: an empty slot
    is read once, not 3 times on one frame) */
 static int player_slot(int port);
+static u16 muted[2];   /* per player: buttons held since the menu closed, kept from the game until released */
 void pad_menu_closed(void) {
+    muted[0] = muted[1] = 0xffff;
     for (int i = 0; i < 4; i++) {
         retry_at[i] = 0;
         /* a slot the settings no longer read keeps its marks: forget its use, or turning it back on in a later
@@ -177,18 +179,12 @@ static void rumble_stop_all(void) {
     for (int i = 0; i < 4; i++) if (rumble_now[i]) { rumble_retry[i] = 0; rumble_send(i, 0); }
 }
 
-/* menu.c: the raw XInput buttons of the first two pads (the menu reads them even
-   with gamepad = 0 while it is open, so a pad can always leave it), and a stop
-   for the motors while the game is paused */
-/* the XInput slots the menu owns: the players' pads, or slot 0 while it is open
-   with gamepad = 0; [1] is -1 when it would repeat [0] */
-static void menu_slots(int slot[2]) {
-    extern volatile int g_menu_open;
-    slot[0] = slot[1] = -1;
-    if (g_cfg.gamepad) { slot[0] = player_slot(0); slot[1] = player_slot(1); }
-    else if (g_menu_open) slot[0] = 0;
-    if (slot[1] == slot[0]) slot[1] = -1;
-}
+/* menu.c: the raw XInput buttons of the first two pads, and a stop for the motors while the game is paused. The menu
+   always reads both, also a pad no player uses (gamepad = 0, pad2 = off, the other one chosen as player 1): whatever
+   the pad settings say, a connected pad can open the menu and change them back */
+static int slot_owned(int s) { return s == player_slot(0) || s == player_slot(1); }
+/* the pads whose input counts as a player's: the players' slots, or slot 0 with gamepad = 0 */
+static int slot_plays(int s) { return g_cfg.gamepad ? slot_owned(s) : s == 0; }
 /* per pad: b[0], b[1] the buttons of the menu's two pads (a chord such as
    Start+Back is only one pad's, never two pads' merged: Codex) */
 int pad_menu_buttons2(int b2[2]) {
@@ -197,19 +193,16 @@ int pad_menu_buttons2(int b2[2]) {
     if (!xi_get) return 0;
     plat_sdlpad_pump();      /* the menu pauses the game: no vblank does it then */
     extern volatile int g_menu_open;
-    int slot[2]; menu_slots(slot);
-    /* only slots pad_vsync found a pad in (it keeps the miss count); while the
-       game is paused g_frame stands still, so an empty slot is tried once a
-       second by the clock instead */
+    /* a player's slot: only when pad_vsync found a pad in it (it keeps the miss count); while the
+       game is paused g_frame stands still, and no one else reads a slot without a player, so there
+       an empty slot is tried once a second by the clock instead */
     static DWORD menu_retry_at[4]; static unsigned char waiting[4]; DWORD t = GetTickCount();
-    for (int k = 0; k < 2; k++) {
-        int s = slot[k];
-        if (s < 0) continue;
+    for (int s = 0; s < 2; s++) {
         /* paused: a slot whose read failed waits a second (the difference is only taken
            while waiting, 1 s from the failure, so the 49.7-day tick wrap cannot block it) */
-        if (g_menu_open ? waiting[s] && (int)(t - menu_retry_at[s]) < 0 : !xi_present[s]) continue;
+        if (g_menu_open || !slot_owned(s) ? waiting[s] && (int)(t - menu_retry_at[s]) < 0 : !xi_present[s]) continue;
         xi_state x;
-        if (pad_get((DWORD)s, &x) == 0) { b2[k] = x.g.buttons; waiting[s] = 0; }
+        if (pad_get((DWORD)s, &x) == 0) { b2[s] = x.g.buttons; waiting[s] = 0; }
         else { waiting[s] = 1; menu_retry_at[s] = t + 1000; }
     }
     return b2[0] | b2[1];
@@ -353,6 +346,91 @@ static void ap_scan(void) {
 #define AP_CAM 0x004fcb90u
 static float ap_yaw_of(float dx, float dz) { return atan2f(-dx, -dz); }
 static float ap_wrap(float a) { while (a > 3.14159265f) a -= 6.2831853f; while (a < -3.14159265f) a += 6.2831853f; return a; }
+
+/* the camera object (fn 0x001f02f0, its first word): +0x40 look-at, +0x50 eye, +0xa8 yaw (radians, the right
+   stick adds its turn here; with the stick centred the game eases it 3.6% a frame towards Rin's heading),
+   +0xc5 the stick's hold counter (its turn speeds up). Pitch has no field: the game turns the eye vector itself
+   around the look-at. CAM_PTR is the game's own pointer to it: set when a level makes the camera, cleared when the
+   camera ends (0x001f2ef0). The camera ends without a player, and stands still while CAM_OFF is set (fn 0x001f02f0). */
+#define CAM_FN 0x001f02f0u
+#define CAM_PTR 0x00477d18u      /* gp - 0x5b58 (gp = 0x47d870) */
+#define CAM_PLAYER 0x00477c58u   /* gp - 0x5c18 */
+#define CAM_OFF 0x00477d5cu      /* gp - 0x5b14 */
+#define TUTOR_MENU 0x00477e0cu   /* gp - 0x5a64: the tutorial menu while it is open (fn 0x002a7c60 to 0x002a7d00); the lesson's camera runs behind it */
+static u32 cam_find(void) {
+    u32 o = ap_rd(CAM_PTR);
+    return o >= 0x100000 && o + 0x100 <= AP_RAM && ap_rd(o) == CAM_FN && ap_rd(CAM_PLAYER) && !ap_rd(CAM_OFF) &&
+           !ap_rd(TUTOR_MENU) ? o : 0;
+}
+extern u32 g_cam_runs;
+/* turns the camera by yaw (radians, + = the right stick's right); 0 without a camera */
+static int cam_turn(float yaw) {
+    u32 o = cam_find();
+    if (!o) return 0;
+    float y = ap_f(o + 0xa8);
+    if (!(fabsf(y) < 100.f)) return 0;
+    y = remainderf(y + yaw, 6.2831853f);
+    memcpy(ee_ram + o + 0xa8, &y, 4);
+    /* the eye too, around the look-at's vertical axis: the game only eases the view towards a new yaw */
+    float ex = ap_f(o + 0x50) - ap_f(o + 0x40), ez = ap_f(o + 0x58) - ap_f(o + 0x48);
+    if (fabsf(ex) < 1e5f && fabsf(ez) < 1e5f) {
+        float c = cosf(yaw), s = -sinf(yaw), nx = ap_f(o + 0x40) + ex * c - ez * s, nz = ap_f(o + 0x48) + ex * s + ez * c;
+        memcpy(ee_ram + o + 0x50, &nx, 4); memcpy(ee_ram + o + 0x58, &nz, 4);
+    }
+    return 1;
+}
+/* the eye's elevation above the look-at (radians, + = higher, looking down); set != NULL moves the eye there,
+   kept within +-1.2. Returns 0 without a camera. The game eases the elevation back to its own each frame. */
+static int cam_elev(float *get, const float *set) {
+    u32 o = cam_find();
+    if (!o) return 0;
+    float e[3], l[3];
+    for (int k = 0; k < 3; k++) { e[k] = ap_f(o + 0x50 + 4 * k); l[k] = ap_f(o + 0x40 + 4 * k); }
+    float dx = e[0] - l[0], dy = e[1] - l[1], dz = e[2] - l[2], h = sqrtf(dx * dx + dz * dz), r = sqrtf(h * h + dy * dy);
+    if (!(r > 1.f && r < 1e5f && h > 1e-3f)) return 0;
+    if (get) *get = atan2f(-dy, h);   /* y is down */
+    if (set) {
+        float el = *set > 1.2f ? 1.2f : *set < -1.2f ? -1.2f : *set;
+        float k = r * cosf(el) / h, v[3] = { l[0] + dx * k, l[1] - r * sinf(el), l[2] + dz * k };
+        for (int j = 0; j < 3; j++) memcpy(ee_ram + o + 0x50 + 4 * j, &v[j], 4);
+    }
+    return 1;
+}
+
+/* mouse look, native: yaw (radians, + = right) goes into the camera's own yaw; pitch (+ = look up) moves the
+   eye, and from the first vertical move the elevation is held there every frame (the game would ease it back)
+   until cam_release: the mouse let go, the right stick moved vertically, or the camera ended, changed, jumped or
+   stood still (a restart, a pause, a cut scene). */
+static int cam_hold, cam_still, cam_test; static float cam_hold_el, cam_yaw, cam_pitch; static u32 cam_hold_obj;   /* cam_test: CAM_TEST holds like a mouse */
+static void cam_release(void) {
+    if (cam_test && cam_hold) LOG("cam: hold ended at frame %llu\n", (unsigned long long)g_frame);
+    cam_hold = 0; cam_still = 0; cam_yaw = cam_pitch = 0.f;
+}
+static void cam_look(float yaw, float pitch) {
+    u32 o = cam_find();
+    if (!o || o != cam_hold_obj) { cam_release(); cam_hold_obj = o; if (!o) return; }
+    cam_yaw += yaw; cam_pitch += pitch;
+    static u32 runs;
+    if (g_cam_runs == runs) {   /* one write per camera run; movement waits for the next run, but not through a pause */
+        if (++cam_still > 8) { cam_release(); cam_still = 9; }
+        return;
+    }
+    /* the view jumped (a lesson or level starts over with the same camera): the game's own view again */
+    static float at[3]; float d = 0.f;
+    for (int k = 0; k < 3; k++) { float v = ap_f(o + 0x40 + 4 * k); d += fabsf(v - at[k]); at[k] = v; }
+    if (d > 300.f) { cam_release(); return; }
+    runs = g_cam_runs; cam_still = 0; yaw = cam_yaw; pitch = cam_pitch; cam_yaw = cam_pitch = 0.f;
+    if (yaw != 0.f) cam_turn(yaw);
+    float el;
+    if (!cam_elev(&el, NULL)) { cam_hold = 0; return; }
+    if (!cam_hold && pitch == 0.f) return;
+    if (!cam_hold) { cam_hold = 1; cam_hold_el = el; }
+    cam_hold_el -= pitch;
+    /* not below the stick's lowest view (3 degrees, in the open): lower, the eye meets the floor and the game pulls it
+       in until Rin fills the picture (hand test 2026-12-18) */
+    if (cam_hold_el > 1.2f) cam_hold_el = 1.2f; if (cam_hold_el < 0.05f) cam_hold_el = 0.05f;
+    cam_elev(NULL, &cam_hold_el);
+}
 
 /* the map: a grid of 50-unit cells (narrow gaps count) from Rin's start eastwards (the village lies east and south). Nothing is known at first; a step from a cell to a
    neighbour that fails (Rin does not get there) blocks that step, and A* plans around the blocked steps. */
@@ -612,6 +690,7 @@ static int read_host(int port, pad_in *p) {
     if (port == 1) {
         int connected = nscripts[1] > 0;
         int sl = player_slot(1); if (sl >= 0 && xi_read(sl, &x)) { gamepad_in(p, &x); connected = 1; }
+        muted[1] &= p->buttons; p->buttons &= (u16)~muted[1];
         return connected;
     }
 
@@ -627,21 +706,36 @@ static int read_host(int port, pad_in *p) {
         l = KB(CFG_RS_LEFT); r = KB(CFG_RS_RIGHT); u = KB(CFG_RS_UP); d = KB(CFG_RS_DOWN);
         if (l || r) p->rx = stick(l, r);
         if (u || d) p->ry = stick(u, d);
-        extern int gsgl_mouse_captured(void); extern volatile LONG g_mouse_dx, g_mouse_dy;
-        if (gsgl_mouse_captured()) {   /* mouse look: this frame's movement as a right-stick push */
-            long mx = InterlockedExchange(&g_mouse_dx, 0) * (long)g_cfg.mouse_sens, my = InterlockedExchange(&g_mouse_dy, 0) * (long)g_cfg.mouse_sens;
-            if (mx) p->rx = (u8)(mx < -128 ? 0 : mx > 127 ? 255 : 128 + mx);
-            if (my) p->ry = (u8)(my < -128 ? 0 : my > 127 ? 255 : 128 + my);
-        }
 #undef KB
 #undef K
     }
 
     { int sl = player_slot(0); if (sl >= 0 && xi_read(sl, &x)) gamepad_in(p, &x); }
+    muted[0] &= p->buttons; p->buttons &= (u16)~muted[0];
+    {   /* mouse look: this frame's movement turns the camera itself (cam_look) */
+        extern int gsgl_mouse_captured(void); extern volatile LONG g_mouse_dx, g_mouse_dy, g_mouse_releases;
+        static LONG rel; LONG r = g_mouse_releases;
+        if (r != rel || p->ry != 0x80) { rel = r; cam_release(); }   /* let go since the last frame, or the stick tilts */
+        if (gsgl_mouse_captured()) {
+            long mx = InterlockedExchange(&g_mouse_dx, 0), my = InterlockedExchange(&g_mouse_dy, 0);
+            float k = (float)g_cfg.mouse_sens * 0.0004f;   /* radians per count: 4 = 0.09 degrees */
+            cam_look((float)mx * k, p->ry != 0x80 ? 0.f : (float)-my * k);
+        } else if (cam_test) cam_look(0.f, 0.f);
+        else cam_release();
+    }
     p->buttons |= (u16)intro_press();
     if (autopilot_on < 0) { const char *e = getenv("AUTOPILOT"); autopilot_on = e && nscripts[0] > 0 ? atoi(e) : 0; }
     if (autopilot_on) autopilot(p);
     ap_record(p);
+    {   /* CAM_TEST=<frame>:<yaw degrees>[:<pitch degrees>] (debug, read once): one camera turn at that frame */
+        static int ct = -1; static unsigned long long ct_f; static float ct_y, ct_p;
+        if (ct < 0) { const char *e = getenv("CAM_TEST"); ct = e && sscanf(e, "%llu:%f:%f", &ct_f, &ct_y, &ct_p) >= 2; }
+        if (ct > 0 && g_frame + 2 == ct_f) cam_test = 1;   /* cam_look has seen the view before the turn */
+        if (ct > 0 && g_frame == ct_f) {
+            ct = 0; cam_look(ct_y * 0.0174533f, ct_p * 0.0174533f);
+            LOG("cam: test turn %.1f, %.1f at frame %llu: %s (object %08x)\n", ct_y, ct_p, (unsigned long long)g_frame, cam_find() ? "done" : "no camera", cam_find());
+        }
+    }
     return 1;
 }
 
@@ -709,11 +803,10 @@ int pad_capture(void) {
     if (!xi_tried) xi_load();
     if (!xi_get) return PS_NONE;
     int best = PS_NONE, bv = 0;
-    int slot[2]; menu_slots(slot);   /* only the pads the menu owns (Codex: a disabled second pad could bind) */
-    for (int k = 0; k < 2; k++) {
-        if (slot[k] < 0) continue;
+    for (int s = 0; s < 2; s++) {
+        if (!slot_plays(s)) continue;   /* only the players' pads (Codex: a disabled second pad could bind) */
         xi_state x;
-        if (pad_get((DWORD)slot[k], &x) != 0) continue;
+        if (pad_get((DWORD)s, &x) != 0) continue;
         u8 v[PS_N]; pad_sources(&x, v);
         for (int k = 1; k < PS_N; k++) {
             int need = (k == PS_LT || k == PS_RT) ? 160 : k >= PS_LSU ? 129 : 1;   /* sticks: ~62% of travel (rescaled) */
@@ -730,11 +823,10 @@ int pad_capture(void) {
 int pad_owned_active(void) {
     if (!xi_tried) xi_load();
     if (!xi_get) return 0;
-    int slot[2]; menu_slots(slot);
-    for (int k = 0; k < 2; k++) {
-        if (slot[k] < 0) continue;
+    for (int i = 0; i < 2; i++) {
+        if (!slot_plays(i)) continue;
         xi_state x;
-        if (pad_get((DWORD)slot[k], &x) != 0) continue;
+        if (pad_get((DWORD)i, &x) != 0) continue;
         u8 v[PS_N]; pad_sources(&x, v);
         for (int s = 1; s < PS_N; s++) if (v[s] >= press_threshold(s)) return 1;
     }

@@ -530,16 +530,16 @@
       "id": "pad2",
       "label": "Player 2",
       "group": "Controls",
-      "help": "For two-player modes. With 'First gamepad', player 1 uses the keyboard.",
+      "help": "For two-player modes. If player 2 takes player 1's gamepad, player 1 uses the keyboard.",
       "choices": [
         {
-          "label": "Second gamepad",
+          "label": "Other gamepad",
           "set": {
             "pad2": "gamepad2"
           }
         },
         {
-          "label": "First gamepad",
+          "label": "Player 1's gamepad",
           "set": {
             "pad2": "gamepad1"
           }
