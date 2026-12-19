@@ -305,6 +305,17 @@ static void friendly_name(const char *dev, char *out, size_t n) {   /* the monit
         return;
     }
 }
+/* the Windows scaling of the monitor at r (96 = 100 %), and a window's outer size there; both calls are newer than
+   Windows 8, so looked up */
+static int mon_dpi(const RECT *r) {
+    HMODULE d = LoadLibraryA("shcore.dll"); UINT x = 96, y = 96;
+    HRESULT (WINAPI *f)(HMONITOR, int, UINT *, UINT *) = d ? (void *)GetProcAddress(d, "GetDpiForMonitor") : NULL;
+    return f && SUCCEEDED(f(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), 0, &x, &y)) && x >= 96 ? (int)x : 96;
+}
+static void outer_rect(RECT *r, int dpi) {
+    BOOL (WINAPI *f)(RECT *, DWORD, BOOL, DWORD, UINT) = (void *)GetProcAddress(GetModuleHandleA("user32.dll"), "AdjustWindowRectExForDpi");
+    if (!f || !f(r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi)) AdjustWindowRect(r, WS_OVERLAPPEDWINDOW, FALSE);
+}
 static BOOL CALLBACK mon_cb(HMONITOR m, HDC d, LPRECT r, LPARAM p) {
     (void)d; (void)r; (void)p;
     MONITORINFOEXA mi; mi.cbSize = sizeof mi;
@@ -2709,9 +2720,6 @@ int gsgl_init(int show_window, int scale) {
     wc.lpfnWndProc = wndproc; wc.hInstance = GetModuleHandleA(NULL);
     wc.lpszClassName = "tenchurecomp"; wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.style = CS_OWNDC;
     RegisterClassA(&wc);
-    RECT r = { 0, 0, g_cfg.window_w ? g_cfg.window_w : 1280, g_cfg.window_h ? g_cfg.window_h : (g_cfg.widescreen ? 720 : 960) };
-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-    int ww = r.right - r.left, wh = r.bottom - r.top, x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     EnumDisplayMonitors(NULL, NULL, mon_cb, 0);
     {
         const char *names[16]; int prim[16], wide[16], how = 0;
@@ -2733,9 +2741,16 @@ int gsgl_init(int show_window, int scale) {
         if (how == 3) LOG("gs: monitor \"%s\" is not connected: the primary one is used\n", g_cfg.monitor);
     }
     if (!mon_found && prim_found) { mon_rect = prim_rect; mon_found = 1; memcpy(mon_name, prim_name, sizeof mon_name); }
+    /* a size in the settings is in pixels; the default one grows with the monitor's scaling */
+    int dpi = mon_found ? mon_dpi(&mon_rect) : 96;
+    RECT r = { 0, 0, g_cfg.window_w ? g_cfg.window_w : 1280 * dpi / 96, g_cfg.window_h ? g_cfg.window_h : (g_cfg.widescreen ? 720 : 960) * dpi / 96 };
+    outer_rect(&r, dpi);
+    int ww = r.right - r.left, wh = r.bottom - r.top, x = CW_USEDEFAULT, y = CW_USEDEFAULT;
+    if (dpi != 96) LOG("gs: Windows scaling %d%% on this monitor\n", dpi * 100 / 96);
     if (mon_found) {
         int mw = mon_rect.right - mon_rect.left, mh = mon_rect.bottom - mon_rect.top;
         if (wh > mh) { ww = ww * mh / wh; wh = mh; }
+        if (ww > mw) { wh = wh * mw / ww; ww = mw; }   /* a portrait monitor */
         x = mon_rect.left + (mw - ww) / 2; y = mon_rect.top + (mh - wh) / 2;
     }
     const char *app_version(void);   /* menu.c: version.txt (the launcher writes it), else "development build" */
