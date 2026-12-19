@@ -160,9 +160,13 @@ static int self_test(void) {
     vkEndCommandBuffer(cb);
     VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb };
     if (vkQueueSubmit(vkc.queue, 1, &si, fence) != VK_SUCCESS || vkWaitForFences(vkc.dev, 1, &fence, VK_TRUE, 2000000000ull) != VK_SUCCESS) goto out;
-    {   /* 1, 0.5, 0.25, 1 in UNORM8: 255, 128, 64, 255 (0.5 * 255 rounds to 128) */
+    {   /* 1, 0.5, 0.25, 1 in UNORM8: 255, 128 or 127, 64 or 63, 255. Vulkan leaves the rounding of a value between
+           two steps to the card: 0.5 * 255 = 127.5 is 127 on NVIDIA, which failed the test and lost Vulkan */
         const uint32_t want = 0xff4080ffu, *p = rmap; uint32_t bad = 0;
-        for (uint32_t i = 0; i < W * H; i++) if (p[i] != want) bad++;
+        for (uint32_t i = 0; i < W * H; i++) {
+            uint32_t g = p[i] >> 8 & 0xff, b = p[i] >> 16 & 0xff;
+            if ((p[i] & 0xff0000ffu) != 0xff0000ffu || (g != 128 && g != 127) || (b != 64 && b != 63)) bad++;
+        }
         if (bad) LOG("vk: self-test: %u of %u pixels wrong (first %08x, want %08x)\n", bad, W * H, p[0], want);
         else ok = 1;
     }
@@ -1494,6 +1498,6 @@ int gsvk_init(void) {
     LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
     int ok = self_test();
     QueryPerformanceCounter(&t1);
-    LOG("vk: self-test %s (%.1f ms)\n", ok ? "passed: triangle drawn and read back exactly" : "FAILED", (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart);
+    LOG("vk: self-test %s (%.1f ms)\n", ok ? "passed: triangle drawn and read back" : "FAILED", (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart);
     return ok;
 }
