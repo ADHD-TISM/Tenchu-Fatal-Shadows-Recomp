@@ -72,6 +72,19 @@ failed download), only Xbox-style (XInput) pads work.
 
 If a pad acts wrong when launched from Steam, turn off Steam Input for the game.
 
+If your controller does nothing, some PCs show one pad twice (Steam Input, or
+an adapter plus a cable). Set "Player 1 pad" in the Esc menu to Second gamepad
+(`pad1 = gamepad2` in `tenchu.ini`; "Player 1 gamepad" in the launcher). A
+pad in either of the first two slots can always open the Esc menu with
+Select+Start, whatever these settings say.
+
+## Mouse look
+
+Click in the game window to turn the camera with the mouse. Esc or Alt+Tab lets
+the mouse go. A tilt stays until you let the mouse go, move the right stick up
+or down, or the game pauses. In `tenchu.ini`, `mouse_sens` sets the speed (1 to
+50, default 4) and `mouse_look = 0` turns it off.
+
 ## Monitor
 
 The window opens on the monitor set in the Esc menu ("Monitor": Auto,
@@ -116,6 +129,8 @@ Tools: Git Bash, Python 3, and clang (llvm-mingw).
 5. Recompile the game: `sh regen.sh`. The VU1 programs come from the disc too
    (`vu_recipe.json`; `launcher/ps2launcher.py` shows how).
 6. Build: `EXE=build/tenchu.exe sh build.sh`.
+   After updating an older checkout to v0.1.3, run `sh regen.sh` first: with the
+   old generated code the game builds, but mouse look does nothing.
 7. Run: `build/tenchu.exe ../disc`.
 
 `launcher/` holds the RecompLauncher program (it does all of the above from the
