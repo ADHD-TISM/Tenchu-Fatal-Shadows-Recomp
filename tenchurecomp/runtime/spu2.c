@@ -402,9 +402,9 @@ static void wav_header(void) {
 static void wav_close(void) { if (wav) { wav_header(); fclose(wav); wav = 0; } }
 
 /* ---- host output: waveOut, a thread refills buffers as they finish -------------- */
-static HWAVEOUT wo;
-static WAVEHDR hdr[NWBUF];
-static u32 wbuf[NWBUF][WBUF];
+/* two outputs with their own buffers: a new one is complete before the old one is let go */
+typedef struct { HWAVEOUT h; WAVEHDR hdr[NWBUF]; u32 buf[NWBUF][WBUF]; int stuck; } wave_out;
+static wave_out outs[2], *volatile out;   /* out: the one playing, NULL = none */
 static HANDLE wev;
 
 /* Buffers carry whatever is ready (256..WBUF frames). Silence is queued only
@@ -417,12 +417,79 @@ static HANDLE wev;
 #define MINF 256
 static FILE *out_raw;
 #define PRIME (3 * WBUF)
+/* Open the sound output: the default one, from the third try on any other that takes it (sound in the wrong place
+ * beats none), and back to the default one once it opens. A refusal is logged with Windows' reason (issue 3: no
+ * sound, no reason in the log). */
+static int out_other;   /* playing on another output than the default one */
+static void out_close(wave_out *o) {
+    MMRESULT r = 0;
+    waveOutReset(o->h);   /* fails on a device that is gone; whether the buffers are free, unprepare tells */
+    for (int k = 0; k < NWBUF; k++)
+        if (o->hdr[k].dwFlags & WHDR_PREPARED) { MMRESULT u = waveOutUnprepareHeader(o->h, &o->hdr[k], sizeof o->hdr[k]); if (u) r = u; }
+    if (!r) r = waveOutClose(o->h);
+    if (r) { o->stuck = 1; LOG("spu2: an audio output did not close (error %u); its buffers stay with it\n", r); }
+}
+static MMRESULT out_open(wave_out *o, UINT id) {
+    WAVEFORMATEX f = { WAVE_FORMAT_PCM, 2, RATE, RATE * 4, 4, 16, 0 };
+    MMRESULT e = waveOutOpen(&o->h, id, &f, (DWORD_PTR)wev, 0, CALLBACK_EVENT);
+    if (e) return e;
+    memset(o->hdr, 0, sizeof o->hdr);
+    for (int k = 0; k < NWBUF; k++) {
+        o->hdr[k].lpData = (LPSTR)o->buf[k]; o->hdr[k].dwBufferLength = WBUF * 4;
+        e = waveOutPrepareHeader(o->h, &o->hdr[k], sizeof o->hdr[k]);
+        if (e) { out_close(o); return e; }
+        o->hdr[k].dwFlags |= WHDR_DONE;
+    }
+    /* 5 ms of silence: an output that opens but takes no sound is no output */
+    memset(o->buf[0], 0, MINF * 4); o->hdr[0].dwBufferLength = MINF * 4;
+    o->hdr[0].dwFlags &= ~WHDR_DONE;
+    e = waveOutWrite(o->h, &o->hdr[0], sizeof o->hdr[0]);
+    if (e) out_close(o);
+    return e;
+}
+static int wave_open(void) {
+    static unsigned tries; static MMRESULT last;
+    wave_out *old = out, *o = old == &outs[0] ? &outs[1] : &outs[0];
+    if (o->stuck && !old) o = &outs[1];
+    if (o->stuck) return 0;
+    UINT n = waveOutGetNumDevs(); int dev = -1;
+    MMRESULT e = out_open(o, WAVE_MAPPER);
+    if (tries++ == 0 && e) {
+        LOG("spu2: %u sound outputs\n", n);
+        for (UINT i = 0; i < n; i++) { WAVEOUTCAPSA c; if (!waveOutGetDevCapsA(i, &c, sizeof c)) LOG("spu2:   %u \"%s\"\n", i, c.szPname); }
+    }
+    if (e && e != last) {
+        char t[MAXERRORLENGTH] = ""; waveOutGetErrorTextA(e, t, sizeof t);
+        LOG("spu2: cannot open audio output: error %u (%s); trying again\n", e, t);
+    }
+    last = e;
+    for (UINT i = 0; !old && e && !o->stuck && tries > 2 && i < n; i++) if (!(e = out_open(o, i))) dev = (int)i;
+    if (e) return 0;
+    out = o; out_other = dev >= 0;
+    if (old) out_close(old);
+    LOG("spu2: audio out 48 kHz stereo (waveOut, %d x %d frames)\n", NWBUF, WBUF);
+    if (tries > 1) LOG("spu2: opened at try %u, output %d (-1 = Windows' choice)\n", tries, dev);
+    return 1;
+}
 static DWORD WINAPI audio_thread(void *p) {
     (void)p;
     int primed = 0;
     u32 frac = 0;   /* resampler phase between ring frames, 16.16 */
+    DWORD tried = GetTickCount(); int failed = 0;   /* writes the output refused in a row */
     for (;;) {
         WaitForSingleObject(wev, 5);
+        /* no output yet: try every 2 s. On another output than the default one: every 10 s (shortcut: a slow refusal can
+           cause a short gap there; a thread of its own if it is heard) */
+        if ((!out || out_other) && GetTickCount() - tried >= (out ? 10000u : 2000u)) {
+            int silent = !out;
+            if (wave_open()) {
+                primed = 0;
+                if (silent) { extern void audio_diag(int); audio_diag(0); rd = wr; }   /* from now on, not what was mixed meanwhile */
+            }
+            tried = GetTickCount();
+        }
+        if (!out) continue;
+        HWAVEOUT wo = out->h; WAVEHDR *hdr = out->hdr; u32 (*wbuf)[WBUF] = out->buf;
         int pending = 0; u32 queued = 0;
         for (int k = 0; k < NWBUF; k++) if (!(hdr[k].dwFlags & WHDR_DONE)) { pending++; queued += hdr[k].dwBufferLength / 4; }
         for (int k = 0; k < NWBUF; k++) {
@@ -467,10 +534,15 @@ static DWORD WINAPI audio_thread(void *p) {
             MMRESULT wr_res = waveOutWrite(wo, &hdr[k], sizeof hdr[k]);
             if (wr_res != MMSYSERR_NOERROR) {   /* the device did not take it: keep the slot usable (that audio is lost) */
                 static int nerr; if (nerr++ < 5) LOG("spu2: waveOutWrite failed %u\n", wr_res);
-                hdr[k].dwFlags |= WHDR_DONE;
+                hdr[k].dwFlags |= WHDR_DONE; failed++;
                 continue;
             }
-            pending++;
+            pending++; failed = 0;
+        }
+        if (failed >= NWBUF) {   /* the output is gone (unplugged): let it go and look for one again */
+            wave_out *o = out; out = NULL; out_other = 0; failed = 0;
+            LOG("spu2: the audio output takes no more sound; looking for another\n");
+            out_close(o); tried = GetTickCount();
         }
     }
     return 0;
@@ -480,29 +552,21 @@ void spu2_init(void) {
     const char *w = getenv("SPU_WAV");
     if (w && (wav = fopen(w, "wb"))) { u8 z[44] = { 0 }; fwrite(z, 1, 44, wav); atexit(wav_close); LOG("spu2: writing %s\n", w); }
     if (g_no_audio || g_turbo) { LOG("spu2: no audio output (%s)\n", g_turbo ? "--turbo" : "--no-audio"); return; }
-    WAVEFORMATEX f = { WAVE_FORMAT_PCM, 2, RATE, RATE * 4, 4, 16, 0 };
     { const char *o = getenv("SPU_OUT_RAW"); if (o) out_raw = fopen(o, "wb"); }
     wev = CreateEventA(NULL, FALSE, FALSE, NULL);
-    if (waveOutOpen(&wo, WAVE_MAPPER, &f, (DWORD_PTR)wev, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
-        LOG("spu2: cannot open audio output\n"); wo = 0; return;
-    }
-    for (int k = 0; k < NWBUF; k++) {
-        hdr[k].lpData = (LPSTR)wbuf[k]; hdr[k].dwBufferLength = WBUF * 4;
-        waveOutPrepareHeader(wo, &hdr[k], sizeof hdr[k]);
-        hdr[k].dwFlags |= WHDR_DONE;
-    }
+    wave_open();   /* refused: the thread goes on trying */
     /* time-critical: a busy PC (builds, other games) must not starve the refills */
     HANDLE th = CreateThread(NULL, 0, audio_thread, NULL, 0, NULL);
     if (th) SetThreadPriority(th, THREAD_PRIORITY_TIME_CRITICAL);
     SetEvent(wev);
     atexit(spu2_stats);   /* also on a window close or the menu's exit, not only at --frames */
-    LOG("spu2: audio out 48 kHz stereo (waveOut, %d x %d frames)\n", NWBUF, WBUF);
-    { extern void audio_diag(int); audio_diag(0); }
+    if (out) { extern void audio_diag(int); audio_diag(0); }
 }
 
 void spu2_stats(void) {
     static int done; if (done++) return;
-    if (wo) { MMTIME t = { TIME_SAMPLES }; waveOutGetPosition(wo, &t, sizeof t); LOG("spu2: device played %lu frames\n", (unsigned long)t.u.sample); extern void audio_diag(int); audio_diag(0); }
+    wave_out *o = out;
+    if (o) { MMTIME t = { TIME_SAMPLES }; if (waveOutGetPosition(o->h, &t, sizeof t) == MMSYSERR_NOERROR) LOG("spu2: device played %lu frames\n", (unsigned long)t.u.sample); extern void audio_diag(int); audio_diag(0); }
     LOG("spu2: %llu key-ons, %llu volume reads in sweep mode (not modelled)\n", (unsigned long long)n_kon, (unsigned long long)n_sweep_vol);
     { extern u64 g_adpcm_bad, g_adpcm_blocks; LOG("spu2: %llu ADPCM blocks decoded, %llu with an invalid header (shift > 12 or filter > 4)\n", (unsigned long long)g_adpcm_blocks, (unsigned long long)g_adpcm_bad); }
     LOG("spu2: %llu frames mixed, %llu output underruns, %llu frames played away for drift (resampled)\n", (unsigned long long)n_spu_frames,
