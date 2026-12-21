@@ -752,7 +752,8 @@ static VkPipeline volatile ptab[NKEY]; static volatile u8 pfail[NKEY]; static vo
 static VkPipelineCache pipe_cache; static char pipe_file[512]; static int pipe_keys_loaded = -1;
 static HANDLE warm_thread; static volatile LONG warm_stop, warm_built;
 /* keys seen in the menus and a Monte Carlo stage (VK_PIPE_KEYS_LOG=1 lists new ones) */
-static const u16 warm_keys[] = { 0x1c0, 0x1ea, 0x1ee, 0x200, 0x20e, 0x2200, 0x22a, 0x2a, 0x3c0, 0x3ee, 0x5c0, 0x5ce, 0x5ea, 0x5ee, 0x7c0, 0x7ce, 0x7ee };
+static const u16 warm_keys[] = { 0x1c0, 0x1ea, 0x1ee, 0x200, 0x20e, 0x2200, 0x22a, 0x2a, 0x381, 0x3c0, 0x3ea, 0x3ee, 0x3f2, 0x5c0, 0x5ce, 0x5d2, 0x5ea, 0x5ee,
+    0x7c0, 0x7c1, 0x7ce, 0x7cf, 0x7d2, 0x7ea, 0x7ee, 0x7ef, 0x7f2, 0x17c0, 0x17ce, 0x4380, 0x43c0 };
 static const VkCompareOp zop[4] = { VK_COMPARE_OP_NEVER, VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_GREATER };
 /* key: bit 0 float colour, 1 depth, 2-4 ztest, 5 zwrite, 6-9 colour mask, 10 blend, 11-12 equation, 13 lines, 14 resolve */
 static VkPipeline pc_find(u32 key) { return key < NKEY ? (VkPipeline)__atomic_load_n((void *const *)&ptab[key], __ATOMIC_ACQUIRE) : VK_NULL_HANDLE; }

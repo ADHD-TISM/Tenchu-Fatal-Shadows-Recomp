@@ -2649,7 +2649,11 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
  * interval refresh/60 and let SwapBuffers pace the game (pace() in kernel.c
  * then does not sleep). Other refresh rates, a hidden window, turbo or
  * NO_VSYNC=1 keep the timer pacing with vsync off. Checked again every 120
- * presents, so moving the window to another monitor switches mode. */
+ * presents, so moving the window to another monitor switches mode.
+ * With G-Sync the driver may hold a 240 Hz monitor to ~224 pictures a second:
+ * four a frame then gave 56 fps and constant sound gaps (issue 3). Three checks
+ * in a row at 50 to 58.5 fps (56, 57 and 58 are the driver's limits at 240, 180
+ * and 120 Hz): one picture a frame, and pace()'s timer keeps the rate. */
 static int display_hz(void) {
     HMONITOR m = MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFOEXA mi; mi.cbSize = sizeof mi;
@@ -2665,6 +2669,18 @@ static void choose_vsync(void) {
     int want = 0, hz = shown ? display_hz() : 0;
     if (shown && !g_turbo && !no_vsync && (swap_interval_fn || g_vkdev))
         for (int k = 1; k <= 4; k++) if (hz >= 59 * k && hz <= 61 * k) { want = k; break; }
+    {
+        extern volatile int g_menu_visible;
+        static int slow, once, last_hz, last_n; static LARGE_INTEGER last; LARGE_INTEGER t, f;
+        QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
+        int n = frames_since_check - last_n;
+        double fps = n * (double)f.QuadPart / (double)(t.QuadPart - last.QuadPart);
+        if (hz != last_hz) once = 0;
+        slow = hz == last_hz && want > 1 && want == vsync_interval && !g_menu_visible && n >= 120 && fps > 50 && fps < 58.5 ? slow + 1 : 0;
+        if (slow == 3) { once = 1; LOG("gs: %.1f fps with %d pictures a frame: one from now on\n", fps, want); }
+        last = t; last_hz = hz; last_n = frames_since_check;
+        if (once && want > 1) want = 1;
+    }
     if (want != vsync_interval) {
         if (vkmode || g_vkdev) gsvk_set_vsync(want > 0); else swap_interval_fn(want);
         vsync_interval = want;
