@@ -175,6 +175,15 @@ static u32 dma_send(int ch, const u8 *p, u32 nqw) {
  * dma_resume(). dma_tag_end marks "last tag read, finish QWC and stop". */
 static int dma_tag_end[10];
 
+/* interleave mode (scratchpad channels): D_SQWC gives TQWC quadwords to move, then SQWC to skip in main memory.
+   Returns the block to move now and what to add to MADR after it; TQWC 0 = the whole QWC. Tenchu loads its hanging
+   strands this way (0x00134e00); with nothing moved they flew across the picture as grey sheets */
+static u32 sqwc_block(u32 left, u32 *skip) {
+    u32 sq = io_store[0xe030 / 4], t = (sq >> 16) & 0xff;
+    *skip = (sq & 0xff) * 16;
+    return !t || t > left ? left : t;
+}
+
 /* move QWC from MADR; returns 0 if the device stalled */
 static int dma_block(int ch) {
     u32 *r = dma_regs[ch];
@@ -229,8 +238,14 @@ static void dma_continue(int ch) {
             dma_tag_end[ch] = end;
         }
         if (!dma_block(ch)) return;
+    } else if (mode == 2 && ch == 9) {
+        for (u32 left = r[2] & 0xffff, n, skip; left; left -= n) {
+            n = sqwc_block(left, &skip);
+            for (u32 k = 0; k < n; k++, r[1] += 16) dma_send(ch, dma_ptr(r[1], 0), 1);
+            r[1] += skip;
+        }
     } else {
-        if (g_log_io) LOG("dma: ch%d interleave mode unsupported\n", ch);
+        static int once; if (!once++) LOG("dma: ch%d mode %d unsupported, nothing moved\n", ch, mode);
     }
     r[2] = 0;
     r[0] &= ~0x100u;
@@ -242,11 +257,14 @@ static void dma_continue(int ch) {
 static void dma_run(int ch) {
     if (ch == 1) g_vif_entry = "dma_run";
     u32 *r = dma_regs[ch];
-    if (ch == 8) {   /* fromSPR: normal mode only */
+    if (ch == 8) {   /* fromSPR: normal and interleave */
         u32 sadr = r[8] & 0x3ff0, madr = r[1];
-        for (u32 k = 0; k < (r[2] & 0xffff); k++) {
-            memcpy(dma_ptr(madr, 0), ee_spr + sadr, 16);
-            madr += 16; sadr = (sadr + 16) & 0x3ff0;
+        for (u32 left = r[2] & 0xffff, n, skip = 0; left; left -= n, madr += skip) {
+            n = ((r[0] >> 2) & 3) == 2 ? sqwc_block(left, &skip) : left;
+            for (u32 k = 0; k < n; k++) {
+                memcpy(dma_ptr(madr, 0), ee_spr + sadr, 16);
+                madr += 16; sadr = (sadr + 16) & 0x3ff0;
+            }
         }
         r[1] = madr; r[8] = sadr; r[2] = 0;
         r[0] &= ~0x100u;

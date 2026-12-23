@@ -7,18 +7,19 @@ int g_gs_thread_cfg = 1;   /* gsthread.c: 0 = graphics on the EE thread */
 #include <windows.h>
 #include <io.h>
 
+#define KEY_DEFAULTS { \
+        [CFG_UP] = { VK_UP }, [CFG_DOWN] = { VK_DOWN }, [CFG_LEFT] = { VK_LEFT }, [CFG_RIGHT] = { VK_RIGHT }, \
+        [CFG_START] = { VK_RETURN }, [CFG_SELECT] = { VK_BACK, VK_RSHIFT }, \
+        [CFG_CROSS] = { 'K', VK_SPACE }, [CFG_CIRCLE] = { 'L' }, [CFG_SQUARE] = { 'J' }, [CFG_TRIANGLE] = { 'I' }, \
+        [CFG_L1] = { 'Q' }, [CFG_R1] = { 'E' }, [CFG_L2] = { '1' }, [CFG_R2] = { '3' }, \
+        [CFG_L3] = { 'Z' }, [CFG_R3] = { 'C' }, \
+        [CFG_LS_UP] = { 'W' }, [CFG_LS_DOWN] = { 'S' }, [CFG_LS_LEFT] = { 'A' }, [CFG_LS_RIGHT] = { 'D' }, \
+        [CFG_RS_UP] = { VK_NUMPAD8 }, [CFG_RS_DOWN] = { VK_NUMPAD2 }, [CFG_RS_LEFT] = { VK_NUMPAD4 }, [CFG_RS_RIGHT] = { VK_NUMPAD6 }, \
+    }
 bmx2_cfg g_cfg = {
     .scale = 0, .window_w = 0, .window_h = 0, .fullscreen = 0, .stretch = 0, .filter = FILTER_SMOOTH,
     .frame_limit = 1, .vsync = 1, .gamepad = 1, .deadzone = -1, .pad2 = 1, .rumble = 1, .mouse_look = 1, .mouse_sens = 4,
-    .keys = {
-        [CFG_UP] = { VK_UP }, [CFG_DOWN] = { VK_DOWN }, [CFG_LEFT] = { VK_LEFT }, [CFG_RIGHT] = { VK_RIGHT },
-        [CFG_START] = { VK_RETURN }, [CFG_SELECT] = { VK_BACK, VK_RSHIFT },
-        [CFG_CROSS] = { 'K', VK_SPACE }, [CFG_CIRCLE] = { 'L' }, [CFG_SQUARE] = { 'J' }, [CFG_TRIANGLE] = { 'I' },
-        [CFG_L1] = { 'Q' }, [CFG_R1] = { 'E' }, [CFG_L2] = { '1' }, [CFG_R2] = { '3' },
-        [CFG_L3] = { 'Z' }, [CFG_R3] = { 'C' },
-        [CFG_LS_UP] = { 'W' }, [CFG_LS_DOWN] = { 'S' }, [CFG_LS_LEFT] = { 'A' }, [CFG_LS_RIGHT] = { 'D' },
-        [CFG_RS_UP] = { VK_NUMPAD8 }, [CFG_RS_DOWN] = { VK_NUMPAD2 }, [CFG_RS_LEFT] = { VK_NUMPAD4 }, [CFG_RS_RIGHT] = { VK_NUMPAD6 },
-    },
+    .keys = KEY_DEFAULTS,
 #define PAD_DEFAULTS { \
         [CFG_UP] = { PS_DUP }, [CFG_DOWN] = { PS_DDOWN }, [CFG_LEFT] = { PS_DLEFT }, [CFG_RIGHT] = { PS_DRIGHT }, \
         [CFG_START] = { PS_START }, [CFG_SELECT] = { PS_BACK }, [CFG_CROSS] = { PS_A }, [CFG_CIRCLE] = { PS_B }, \
@@ -31,6 +32,8 @@ bmx2_cfg g_cfg = {
 
 /* ---- Xbox controller bindings ---------------------------------------------------- */
 static const int pad_default[CFG_NKEYS][2] = PAD_DEFAULTS;
+static const int key_default[CFG_NKEYS][2] = KEY_DEFAULTS;
+void cfg_key_defaults(void) { memcpy(g_cfg.keys, key_default, sizeof key_default); g_cfg.mouse_look = 1; g_cfg.mouse_sens = 4; }
 void cfg_pad_defaults(void) { memcpy(g_cfg.padmap, pad_default, sizeof pad_default); }
 static const char *const src_name[PS_N] = {
     "none", "a", "b", "x", "y", "lb", "rb", "lt", "rt", "back", "start", "ls", "rs",
@@ -52,6 +55,14 @@ static const char *const ctl_label[CFG_NKEYS] = {
     "Left stick up", "Left stick down", "Left stick left", "Left stick right",
     "Right stick up", "Right stick down", "Right stick left", "Right stick right",
 };
+/* what each control does in the game's default configuration (the manual's table; R3 from a player's list, L3 has none) */
+static const char *const action_label[CFG_NKEYS] = {
+    "Grappling hook", "Potion", "Select item left", "Select item right", "Pause", "Map", "Jump / Confirm", "Guard / Back",
+    "Attack", "Use item", "Manual camera", "Stealth", "Select item", "Strafe / Lock on", "L3", "Sticky bomb",
+    "Move forward", "Move back", "Move left", "Move right",
+    "Camera up", "Camera down", "Camera left", "Camera right",
+};
+const char *cfg_action_label(int b) { return b >= 0 && b < CFG_NKEYS ? action_label[b] : "?"; }
 const char *cfg_source_name(int s) { return s > 0 && s < PS_N ? src_name[s] : "none"; }
 const char *cfg_source_label(int s) { return s > 0 && s < PS_N ? src_label[s] : "-"; }
 const char *cfg_control_label(int b) { return b >= 0 && b < CFG_NKEYS ? ctl_label[b] : "?"; }
@@ -78,19 +89,49 @@ void cfg_pad_value(int b, char *out, int n) {
     else snprintf(out, n, "%s", cfg_source_name(a));
 }
 
-static const struct { const char *name; int vk; } key_names[] = {
-    { "up", VK_UP }, { "down", VK_DOWN }, { "left", VK_LEFT }, { "right", VK_RIGHT },
-    { "enter", VK_RETURN }, { "backspace", VK_BACK }, { "tab", VK_TAB }, { "space", VK_SPACE },
-    { "lshift", VK_LSHIFT }, { "rshift", VK_RSHIFT }, { "lctrl", VK_LCONTROL }, { "rctrl", VK_RCONTROL },
-    { "lalt", VK_LMENU }, { "ralt", VK_RMENU }, { "comma", VK_OEM_COMMA }, { "period", VK_OEM_PERIOD },
-    { "slash", VK_OEM_2 }, { "semicolon", VK_OEM_1 }, { "none", 0 },
+static const struct { const char *name; int vk; const char *label; } key_names[] = {
+    { "up", VK_UP, "Up arrow" }, { "down", VK_DOWN, "Down arrow" }, { "left", VK_LEFT, "Left arrow" }, { "right", VK_RIGHT, "Right arrow" },
+    { "enter", VK_RETURN, "Enter" }, { "backspace", VK_BACK, "Backspace" }, { "tab", VK_TAB, "Tab" }, { "space", VK_SPACE, "Space" },
+    { "lshift", VK_LSHIFT, "Left Shift" }, { "rshift", VK_RSHIFT, "Right Shift" }, { "lctrl", VK_LCONTROL, "Left Ctrl" },
+    { "rctrl", VK_RCONTROL, "Right Ctrl" }, { "lalt", VK_LMENU, "Left Alt" }, { "ralt", VK_RMENU, "Right Alt" },
+    { "comma", VK_OEM_COMMA, "Comma" }, { "period", VK_OEM_PERIOD, "Period" }, { "slash", VK_OEM_2, "Slash" }, { "semicolon", VK_OEM_1, "Semicolon" },
+    { "insert", VK_INSERT, "Insert" }, { "delete", VK_DELETE, "Delete" }, { "home", VK_HOME, "Home" }, { "end", VK_END, "End" },
+    { "pageup", VK_PRIOR, "Page Up" }, { "pagedown", VK_NEXT, "Page Down" }, { "capslock", VK_CAPITAL, "Caps Lock" },
+    { "mouse1", VK_LBUTTON, "Left mouse" }, { "mouse2", VK_RBUTTON, "Right mouse" }, { "mouse3", VK_MBUTTON, "Middle mouse" },
+    { "mouse4", VK_XBUTTON1, "Mouse 4" }, { "mouse5", VK_XBUTTON2, "Mouse 5" }, { "none", 0, "-" },
 };
+#define NKEY_NAMES (sizeof key_names / sizeof key_names[0])
+/* a key's name for tenchu.ini (label 0) or for the menu (label 1) */
+static const char *key_text(int vk, int label, char *t, int n) {
+    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) snprintf(t, n, "%c", vk);
+    else if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) snprintf(t, n, label ? "Numpad %d" : "num%d", vk - VK_NUMPAD0);
+    else {
+        snprintf(t, n, label ? "-" : "none");
+        for (unsigned k = 0; k < NKEY_NAMES; k++) if (key_names[k].vk == vk) snprintf(t, n, "%s", label ? key_names[k].label : key_names[k].name);
+    }
+    return t;
+}
+const char *cfg_key_setting(int b) { return b >= 0 && b < CFG_NKEYS ? key_setting[b] : "key_none"; }
+void cfg_key_value(int b, int label, char *out, int n) {
+    char x[24], y[24]; int a = g_cfg.keys[b][0], c = g_cfg.keys[b][1];
+    if (a && c) snprintf(out, n, label ? "%s / %s" : "%s, %s", key_text(a, label, x, sizeof x), key_text(c, label, y, sizeof y));
+    else snprintf(out, n, "%s", key_text(a ? a : c, label, x, sizeof x));
+}
+/* the first key or mouse button held now that has a name, 0 = none */
+int cfg_key_held(void) {
+#define HELD(vk) (GetAsyncKeyState(vk) & 0x8000)
+    for (int k = '0'; k <= 'Z'; k++) if ((k <= '9' || k >= 'A') && HELD(k)) return k;
+    for (int k = VK_NUMPAD0; k <= VK_NUMPAD9; k++) if (HELD(k)) return k;
+    for (unsigned k = 0; k < NKEY_NAMES; k++) if (key_names[k].vk && HELD(key_names[k].vk)) return key_names[k].vk;
+#undef HELD
+    return 0;
+}
 
 /* one key name -> virtual-key code; -1 if unknown */
 static int parse_key(const char *s) {
     if (s[0] && !s[1] && isalnum((unsigned char)s[0])) return toupper((unsigned char)s[0]);
     if (!_strnicmp(s, "num", 3) && s[3] >= '0' && s[3] <= '9' && !s[4]) return VK_NUMPAD0 + s[3] - '0';
-    for (unsigned k = 0; k < sizeof key_names / sizeof key_names[0]; k++)
+    for (unsigned k = 0; k < NKEY_NAMES; k++)
         if (!_stricmp(s, key_names[k].name)) return key_names[k].vk;
     return -1;
 }
@@ -304,6 +345,7 @@ void config_load(const char *path) {
  * the file lacks is added at the end. The new text goes to wrc.ini.new, which
  * then replaces the file; on any error the file is left as it was. If there is
  * no wrc.ini yet (a fresh install), it is made with just the changed keys. */
+#define SAVE_MAX 96   /* the menu saves at most 15 settings, 24 pad and 24 key bindings, 2 mouse settings, and 2 added here */
 int config_save(const char *const *keys, const char *const *vals, int nkeys) {
     if (nkeys <= 0) return 0;
     if (!loaded_path[0]) { LOG("config: no settings file name, menu changes are not saved\n"); return 0; }
@@ -340,13 +382,13 @@ int config_save(const char *const *keys, const char *const *vals, int nkeys) {
             old_skip = !*q || *q == '\n';
         }
     }
-    const char *k2[64], *v2[64]; char ver[16]; int migrate = 0;
+    const char *k2[SAVE_MAX], *v2[SAVE_MAX]; char ver[16]; int migrate = 0;
     if (!creating && on_disk < CFG_VERSION) {   /* a copy left by a failed save is replaced by the current file */
         char bak[MAX_PATH + 16]; snprintf(bak, sizeof bak, "%s.v%d.bak", loaded_path, on_disk);
         migrate = CopyFileA(loaded_path, bak, FALSE);
         if (!migrate) LOG("config: cannot make %s, the file keeps its old version\n", bak);
     }
-    if ((creating || migrate) && nkeys < 62) {
+    if ((creating || migrate) && nkeys < SAVE_MAX - 2) {
         int has_skip = 0;
         for (int i = 0; i < nkeys; i++) { k2[i] = keys[i]; v2[i] = vals[i]; has_skip |= !_stricmp(keys[i], "skip_intro"); }
         /* the version line changes what an old skip_intro = 0 says: write what it meant. Only that: a value the
@@ -358,7 +400,7 @@ int config_save(const char *const *keys, const char *const *vals, int nkeys) {
     char tmp[MAX_PATH + 8]; snprintf(tmp, sizeof tmp, "%s.new", loaded_path);
     FILE *o = fopen(tmp, "wb");
     if (!o) { free(text); LOG("config: cannot write %s\n", tmp); return 0; }
-    int done[64] = { 0 };
+    int done[SAVE_MAX] = { 0 };
     const char *eol = strstr(text, "\r\n") ? "\r\n" : "\n";
     for (char *line = text; *line; ) {
         char *end = strchr(line, '\n');
@@ -370,7 +412,7 @@ int config_save(const char *const *keys, const char *const *vals, int nkeys) {
             const char *eq = memchr(p, '=', len - (size_t)(p - line));
             if (eq) {
                 const char *ke = eq; while (ke > p && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
-                for (int i = 0; i < nkeys && i < 64; i++)
+                for (int i = 0; i < nkeys && i < SAVE_MAX; i++)
                     if (strlen(keys[i]) == (size_t)(ke - p) && !_strnicmp(p, keys[i], (size_t)(ke - p))) hit = i;
             }
         }
@@ -379,7 +421,7 @@ int config_save(const char *const *keys, const char *const *vals, int nkeys) {
         line += len;
     }
     int last_nl = size == 0 || text[size - 1] == '\n';
-    for (int i = 0; i < nkeys && i < 64; i++)
+    for (int i = 0; i < nkeys && i < SAVE_MAX; i++)
         if (!done[i]) { fprintf(o, "%s%s = %s%s", last_nl ? "" : eol, keys[i], vals[i], eol); last_nl = 1; }
     free(text);
     int ok = fflush(o) == 0 && !ferror(o);

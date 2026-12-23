@@ -222,16 +222,27 @@ static volatile int close_pending;   /* WM_CLOSE seen; gsgl_pump acts on it */
 /* mouse look (tenchu.ini mouse_look): a left click in the window captures the mouse (hidden, kept inside the
    window); raw mouse movement is added up here and pad.c turns the camera with it. Esc (the in-game menu),
    another window in front, or mouse_look 0 lets it go. */
+static int mouse_click;            /* the click that captured the mouse is still down: no button of the game */
 static int mouse_cap, mouse_raw;   /* mouse_raw: raw mouse input registered (capture only then) */
 volatile LONG g_mouse_dx, g_mouse_dy, g_mouse_releases;   /* releases: pad.c drops the held tilt */
 int gsgl_mouse_captured(void) { return mouse_cap; }
 static void mouse_clip(HWND h) { RECT r; GetClientRect(h, &r); MapWindowPoints(h, NULL, (POINT *)&r, 2); ClipCursor(&r); }
 static void mouse_capture(HWND h, int on) {
     if (on == mouse_cap) return;
-    mouse_cap = on;
+    mouse_cap = on; mouse_click = on;
     if (on) { mouse_clip(h); while (ShowCursor(FALSE) >= 0) {} }
     else { InterlockedIncrement(&g_mouse_releases); ClipCursor(NULL); while (ShowCursor(TRUE) < 0) {} }
     InterlockedExchange(&g_mouse_dx, 0); InterlockedExchange(&g_mouse_dy, 0);
+}
+/* pad.c, once a poll: may mouse buttons bound to a control act? With mouse look on, only while the mouse is captured
+   and after the capturing click is released; without it, while the pointer is over the picture */
+int gsgl_mouse_buttons(void) {
+    if (g_cfg.mouse_look && mouse_raw) {
+        if (mouse_click && !(GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000)) mouse_click = 0;
+        return mouse_cap && !mouse_click;
+    }
+    POINT p; RECT r;
+    return GetCursorPos(&p) && WindowFromPoint(p) == wnd && ScreenToClient(wnd, &p) && GetClientRect(wnd, &r) && PtInRect(&r, p);
 }
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -247,7 +258,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (menu_on_key(w, l)) return 0;   /* Esc opens the in-game menu; while open it takes the keys */
         break;
     case WM_SYSKEYDOWN: if (w == VK_RETURN && (l & (1 << 29))) { set_fullscreen(h, !is_full); return 0; } break;
+    case WM_SYSCOMMAND: if ((w & 0xfff0) == SC_KEYMENU) return 0; break;   /* Alt can be bound: it must not stop the game in the window menu */
     case WM_LBUTTONDOWN: { extern volatile int g_menu_visible; if (g_cfg.mouse_look && mouse_raw && !g_menu_visible) mouse_capture(h, 1); return 0; }
+    case WM_LBUTTONUP: mouse_click = 0; return 0;
     case WM_KILLFOCUS: mouse_capture(h, 0); break;
     case WM_INPUT:
         if (mouse_cap) {
@@ -2652,8 +2665,10 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
  * presents, so moving the window to another monitor switches mode.
  * With G-Sync the driver may hold a 240 Hz monitor to ~224 pictures a second:
  * four a frame then gave 56 fps and constant sound gaps (issue 3). Three checks
- * in a row at 50 to 58.5 fps (56, 57 and 58 are the driver's limits at 240, 180
- * and 120 Hz): one picture a frame, and pace()'s timer keeps the rate. */
+ * in a row under 58.5 fps (56, 57 and 58 are the driver's limits at 240, 180
+ * and 120 Hz): one picture a frame, and pace()'s timer keeps the rate. Two are
+ * enough under 50 fps: a window moved from a 120 Hz to a 240 Hz monitor on another
+ * graphics card still got only 120 a second, so 30 fps. One is not: a load can do it. */
 static int display_hz(void) {
     HMONITOR m = MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFOEXA mi; mi.cbSize = sizeof mi;
@@ -2669,6 +2684,8 @@ static void choose_vsync(void) {
     int want = 0, hz = shown ? display_hz() : 0;
     if (shown && !g_turbo && !no_vsync && (swap_interval_fn || g_vkdev))
         for (int k = 1; k <= 4; k++) if (hz >= 59 * k && hz <= 61 * k) { want = k; break; }
+    if (g_vkdev && want > 1) want = 1;   /* Vulkan: one present a frame. Two filled the queue and came unevenly in fullscreen
+        (GTX 1080, 120 Hz: ~300 of 740 frames over 20 ms apart, against 1 to 36 with one); the checks below are OpenGL's */
     {
         extern volatile int g_menu_visible;
         static int slow, once, last_hz, last_n; static LARGE_INTEGER last; LARGE_INTEGER t, f;
@@ -2676,8 +2693,8 @@ static void choose_vsync(void) {
         int n = frames_since_check - last_n;
         double fps = n * (double)f.QuadPart / (double)(t.QuadPart - last.QuadPart);
         if (hz != last_hz) once = 0;
-        slow = hz == last_hz && want > 1 && want == vsync_interval && !g_menu_visible && n >= 120 && fps > 50 && fps < 58.5 ? slow + 1 : 0;
-        if (slow == 3) { once = 1; LOG("gs: %.1f fps with %d pictures a frame: one from now on\n", fps, want); }
+        slow = hz == last_hz && want > 1 && want == vsync_interval && !g_menu_visible && n >= 120 && fps < 58.5 ? slow + (fps < 50 ? 2 : 1) : 0;
+        if (slow >= 3) { once = 1; LOG("gs: %.1f fps with %d pictures a frame: one from now on\n", fps, want); }
         last = t; last_hz = hz; last_n = frames_since_check;
         if (once && want > 1) want = 1;
     }

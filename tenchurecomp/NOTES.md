@@ -233,7 +233,12 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
     setup (fn 12f5c0) also runs behind the title and menus, so it is no sign. Shape changes
     are logged ("ws: picture ...").
   - Not checked: in-engine cutscenes, 32:9, the shape switch in a real window.
-- recomp_ee.py: WRC's HOOKS removed (none was a Tenchu function start). One hook now: the camera's update, 0x001f02f0.
+- recomp_ee.py: WRC's HOOKS removed (none was a Tenchu function start). Two hooks now: the camera's update, 0x001f02f0, and the character's turn, 0x0017ded0.
+
+- **Hanging strands (2026-12-22)**: 43 strands in mission 1 (gate posts, courtyard) are simulated on the EE in two
+  scratchpad buffers (setup 0x131410, update 0x1318a0 or 0x130bf0, VIF1 list 0x1310d0; object +0x140 strands of 0x300
+  bytes, +0x144 the asset). They are loaded by toSPR DMA in interleave mode (CHCR 0x109, 0x134e00), which hw.c did not
+  do: nothing was moved, the save wrote leftovers over the strands, and grey striped sheets crossed the courtyard.
 
 ## RecompLauncher (2026-12-13)
 
@@ -323,6 +328,10 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
   from the game's own 22.7 (2.7 to 42.7 in the open, 10.5 to 24.6 in the shrine); the mouse 3 to 69. cam_look writes only through it,
   once per camera run (HOOKS counts them; the static struct's eye is no sign: near walls it is pulled off the object's), and drops the hold when the camera ends, jumps or stands still
   (leaving a tutorial lesson keeps the same camera running behind the menu: 0x00477e0c is that menu while open).
+  The player object's +0x70 & 0x1fff is the camera action (table 0x3645b0, 16 bytes each): 0 to 2 walking, 3 sneaking (R1), 8 to 14
+  against a wall, 23 to 36 looking around. In 3, 5, 8 to 14, 20 and 21 the yaw goes 20% a frame to her heading, so a camera yaw does not
+  last. Sneaking, the right stick turns her (0x0017ded0, 1.5 degrees a frame; the character's +0x1304 is the heading, +0x1550 the stick
+  steps); pad.c sneak_stick and pad_sneak_turn (HOOKS) put the mouse's angle in there. Against a wall the mouse still does nothing.
 - Behaviour: go for the nearest guard alive; within 220 units (and 200 in height) face it and tap Square (stealth kills from behind
   happen by themselves). Paths: A* over a 256x256 grid of 50-unit cells (x -3200..+9600, z -9600..+3200 from the
   start); nothing is known at first. A failed step (Rin backs off 15 frames) is retried with a running jump (X held

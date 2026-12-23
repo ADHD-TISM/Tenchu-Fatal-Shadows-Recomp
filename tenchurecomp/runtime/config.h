@@ -17,9 +17,16 @@ enum { PS_NONE, PS_A, PS_B, PS_X, PS_Y, PS_LB, PS_RB, PS_LT, PS_RT, PS_BACK, PS_
 const char *cfg_source_name(int s);     /* ini name: "a", "lt", "lstick_up", "none" */
 const char *cfg_source_label(int s);    /* menu text: "Cross", "L2", "Left stick up" */
 const char *cfg_control_label(int b);   /* menu text of a PS2 control: "Cross", "Left stick up" */
+const char *cfg_action_label(int b);    /* remap page: what the control does, "Jump / Confirm" */
 const char *cfg_pad_key(int b);         /* "pad_cross" */
 void cfg_pad_defaults(void);
 void cfg_pad_value(int b, char *out, int n);   /* the ini value of control b's binding */
+
+/* keyboard and mouse buttons: keys[] holds virtual-key codes, tenchu.ini key_<control> = <key>[, <key>] */
+const char *cfg_key_setting(int b);     /* "key_cross" */
+void cfg_key_defaults(void);            /* mouse look and speed too */
+void cfg_key_value(int b, int label, char *out, int n);   /* control b's keys: label 0 for tenchu.ini, 1 for the menu */
+int cfg_key_held(void);
 
 #define SCALE_MAX 8
 #define SCALE_MATCH (-1)

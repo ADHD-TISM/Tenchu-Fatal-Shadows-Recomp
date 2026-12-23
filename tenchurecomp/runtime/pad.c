@@ -401,14 +401,43 @@ static int cam_elev(float *get, const float *set) {
    eye, and from the first vertical move the elevation is held there every frame (the game would ease it back)
    until cam_release: the mouse let go, the right stick moved vertically, or the camera ended, changed, jumped or
    stood still (a restart, a pause, a cut scene). */
+static float sneak_yaw; static int sneak_on, sneak_late;   /* sneak_stick */
 static int cam_hold, cam_still, cam_test; static float cam_hold_el, cam_yaw, cam_pitch; static u32 cam_hold_obj;   /* cam_test: CAM_TEST holds like a mouse */
 static void cam_release(void) {
     if (cam_test && cam_hold) LOG("cam: hold ended at frame %llu\n", (unsigned long long)g_frame);
-    cam_hold = 0; cam_still = 0; cam_yaw = cam_pitch = 0.f;
+    cam_hold = 0; cam_still = 0; sneak_late = 0; cam_yaw = cam_pitch = sneak_yaw = 0.f;
+}
+/* sneaking (camera action 3) she keeps her heading, the camera is pulled behind her by 20% a frame and the right stick
+   turns her, not the camera: a yaw written to the camera is gone at once. There the mouse pushes the right stick, and
+   the game's turn function (0x0017ded0, 1.5 degrees a frame) gets the mouse's angle instead, so all the game's own
+   rules for turning stay. sneak_on: polls the pushed stick may still be on its way to the game after the last movement. */
+#define PL_RX 5456   /* player: the right stick's x step, 0..8, as the turn code reads it */
+static int cam_sneaks(void) {
+    u32 p = ap_rd(CAM_PLAYER);
+    return cam_find() && p < AP_RAM - 0x100 && (ap_rd(p + 0x70) & 0x1fff) == 3;
+}
+/* once a poll: the stick push. An angle the game does not take within 8 polls (an attack, a roll) is dropped */
+static void sneak_stick(pad_in *p) {
+    if (!sneak_on) return;
+    /* not sneaking, the player's own right stick, or the time is up: nothing may wait for a later movement */
+    if (!cam_sneaks() || p->rx != 0x80 || !--sneak_on) { sneak_on = sneak_late = 0; sneak_yaw = 0.f; return; }
+    if (sneak_yaw == 0.f) return;
+    if (++sneak_late > 8) { sneak_late = 0; sneak_yaw = 0.f; return; }
+    p->rx = sneak_yaw > 0.f ? 0xff : 0;
+}
+/* main.c ee_hook, at the start of the game's turn function (a0 the character, f12 the angle) */
+void pad_sneak_turn(void) {
+    u32 s = GW(4); s8 rx;
+    if (!sneak_on || !cam_sneaks() || s != ap_rd(ap_rd(CAM_PLAYER) + 0x64) || s >= AP_RAM - 0x2000) return;
+    rx = (s8)ee_ram[s + PL_RX];
+    if (rx > 0 && rx < 7) return;   /* a turn by the left stick */
+    ee.fpr[12].f = sneak_yaw; cam_turn(sneak_yaw);   /* the camera with her, not 20% a frame behind */
+    sneak_yaw = 0.f; sneak_late = 0;
 }
 static void cam_look(float yaw, float pitch) {
     u32 o = cam_find();
     if (!o || o != cam_hold_obj) { cam_release(); cam_hold_obj = o; if (!o) return; }
+    if (yaw != 0.f && cam_sneaks()) { sneak_yaw += yaw; sneak_on = 9; yaw = 0.f; }
     cam_yaw += yaw; cam_pitch += pitch;
     static u32 runs;
     if (g_cam_runs == runs) {   /* one write per camera run; movement waits for the next run, but not through a pause */
@@ -696,7 +725,8 @@ static int read_host(int port, pad_in *p) {
 
     extern int gsgl_has_focus(void);
     if (gsgl_has_focus()) {
-#define K(vk) (GetAsyncKeyState(vk) & 0x8000)
+        extern int gsgl_mouse_buttons(void); int mouse_ok = gsgl_mouse_buttons();
+#define K(vk) ((GetAsyncKeyState(vk) & 0x8000) && ((vk) > VK_XBUTTON2 || mouse_ok))
         const u16 *bit = ctl_bit;
 #define KB(b) ((g_cfg.keys[b][0] && K(g_cfg.keys[b][0])) || (g_cfg.keys[b][1] && K(g_cfg.keys[b][1])))
         for (int k = 0; k < 16; k++) if (KB(k)) p->buttons |= bit[k];
@@ -722,6 +752,7 @@ static int read_host(int port, pad_in *p) {
             cam_look((float)mx * k, p->ry != 0x80 ? 0.f : (float)-my * k);
         } else if (cam_test) cam_look(0.f, 0.f);
         else cam_release();
+        sneak_stick(p);
     }
     p->buttons |= (u16)intro_press();
     if (autopilot_on < 0) { const char *e = getenv("AUTOPILOT"); autopilot_on = e && nscripts[0] > 0 ? atoi(e) : 0; }

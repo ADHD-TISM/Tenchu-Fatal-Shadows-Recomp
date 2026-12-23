@@ -493,7 +493,7 @@ def cond(i):
 # which may adjust their arguments or run the body itself (a nonzero return skips it)
 # WRC's four hooks (0x1609b0, 0x1608a0, 0x15abf0, 0x1618e0) are WRC addresses: none is a Tenchu function
 # start, so they never fired here; removed so a later regeneration cannot hook an unrelated Tenchu function.
-HOOKS = {0x001f02f0}   # Tenchu: the camera's update (main.c counts its runs for the mouse look)
+HOOKS = {0x001f02f0, 0x0017ded0}   # Tenchu: the camera's update (main.c counts its runs for the mouse look), the character's turn (pad.c pad_sneak_turn)
 # lui constants the runtime supplies instead (an expression giving the 32-bit value)
 CONST_PATCH = {0x0012f738: 'ws_clip_width()'}   # Tenchu: the clip box width (512.0f) of the main 3D view, widened for widescreen (main.c)
 

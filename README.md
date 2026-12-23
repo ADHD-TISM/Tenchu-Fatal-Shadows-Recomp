@@ -85,6 +85,11 @@ the mouse go. A tilt stays until you let the mouse go, move the right stick up
 or down, or the game pauses. In `tenchu.ini`, `mouse_sens` sets the speed (1 to
 50, default 4) and `mouse_look = 0` turns it off.
 
+Both settings are also in the Esc menu under "Remap keyboard and mouse", with
+every key. Left, right, middle and the two side mouse buttons can be bound
+there (`mouse1` to `mouse5` in `tenchu.ini`). With mouse look on, they work
+once a click in the window has caught the mouse.
+
 ## Monitor
 
 The window opens on the monitor set in the Esc menu ("Monitor": Auto,

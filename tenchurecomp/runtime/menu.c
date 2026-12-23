@@ -38,16 +38,21 @@ static volatile int open_request;
 
 /* ---- items ---------------------------------------------------------------------- */
 enum { IT_RESUME, IT_HDR_DISPLAY, IT_WIDE, IT_ASPECT, IT_FILTER, IT_FULL, IT_VSYNC, IT_SCALE, IT_MONITOR, IT_2D, IT_SKIP,
-       IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD1, IT_PAD2, IT_REMAP, IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_EXIT, IT_N };
+       IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD1, IT_PAD2, IT_REMAP, IT_KEYS, IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_EXIT, IT_N };
 static const char *const label[IT_N] = {
     "Resume", "Display", "Widescreen", "Picture shape", "Filter", "Fullscreen", "Vsync", "3D resolution", "Monitor", "Menus and HUD", "Skip intro movie",
-    "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 1 pad", "Player 2 pad", "Remap controller", "Open log folder", "Copy log", "About", "Exit game",
+    "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 1 pad", "Player 2 pad", "Remap controller", "Remap keyboard and mouse", "Open log folder", "Copy log", "About", "Exit game",
 };
 
-/* the remap page: Back, Reset, then one row per PS2 control in two columns */
-enum { RM_BACK, RM_RESET, RM_FIRST, RM_N = RM_FIRST + CFG_NKEYS, RM_ROWS = (RM_N + 1) / 2 };
+/* the remap pages, 1 the gamepad and 3 the keyboard and mouse: Back, Reset, on page 3 the two mouse settings, then one
+   row per PS2 control, in two columns */
+enum { RM_BACK, RM_RESET, KM_LOOK, KM_SPEED, RM_MAX = KM_SPEED + 1 + CFG_NKEYS };
+static int rm_first(int pg) { return pg == 3 ? KM_SPEED + 1 : RM_RESET + 1; }
+static int rm_n(int pg) { return rm_first(pg) + CFG_NKEYS; }
+static int rm_rows(int pg) { return (rm_n(pg) + 1) / 2; }
 int pad_capture(void);
-static int page, sel2, capture, map_dirty;   /* capture: 1 wait for release, 2 wait for a press */
+static int page, sel2, capture, map_dirty, key_dirty;   /* capture: 1 wait for release, 2 wait for a press, 3 (keys) bound, wait for release */
+static int test_vk, ntest;   /* MENU_TEST: k<code> holds that key; number of steps, 0 without a test */
 static DWORD capture_t;
 /* the About page (page 2): the version, the licences and the notices */
 static const char *const about[] = {
@@ -271,22 +276,25 @@ void menu_size(int *w, int *h) { *w = MW; *h = menu_h(); }
 /* the binding text of remap row i */
 static void remap_text(int i, char *out, size_t n) {
     out[0] = 0;
-    if (i < RM_FIRST || i >= RM_N) return;
-    int b = i - RM_FIRST, a = g_cfg.padmap[b][0], c = g_cfg.padmap[b][1];
-    if (capture && sel2 == i) snprintf(out, n, "press...");
+    if (page == 3 && i == KM_LOOK) snprintf(out, n, "%s", g_cfg.mouse_look ? "On" : "Off");
+    if (page == 3 && i == KM_SPEED) snprintf(out, n, "%d", g_cfg.mouse_sens);
+    if (i < rm_first(page) || i >= rm_n(page)) return;
+    int b = i - rm_first(page), a = g_cfg.padmap[b][0], c = g_cfg.padmap[b][1];
+    if (capture && capture < 3 && sel2 == i) snprintf(out, n, "press...");
+    else if (page == 3) cfg_key_value(b, 1, out, (int)n);
     else if (c) snprintf(out, n, "%s + %s", cfg_source_label(a), cfg_source_label(c));
     else snprintf(out, n, "%s", cfg_source_label(a));
 }
 
 /* rows / values copied under the lock: the renderer may run on the GS stage */
-typedef struct { int sel, page, sel2, capture; char val[IT_N][48]; char lab[IT_N][32]; char rm[RM_N][48]; } snap_t;
+typedef struct { int sel, page, sel2, capture; char val[IT_N][48]; char lab[IT_N][32]; char rm[RM_MAX][48]; } snap_t;
 static snap_t snap;
 static void snapshot(void) {
     static snap_t s;
     memset(&s, 0, sizeof s);                 /* zeroed past each string: compared whole below */
     s.sel = sel; s.page = page; s.sel2 = sel2; s.capture = capture;
     for (int i = 0; i < IT_N; i++) { value_text(i, s.val[i], sizeof s.val[i]); snprintf(s.lab[i], sizeof s.lab[i], "%s", row_label(i)); }
-    for (int i = 0; i < RM_N; i++) remap_text(i, s.rm[i], sizeof s.rm[i]);
+    for (int i = 0; i < RM_MAX; i++) remap_text(i, s.rm[i], sizeof s.rm[i]);
     AcquireSRWLockExclusive(&lock);
     int same = !memcmp(&snap, &s, sizeof s);
     snap = s;
@@ -336,7 +344,7 @@ void menu_render(u32 *pix) {
     SetBkMode(mdc, TRANSPARENT);
     SelectObject(mdc, f_big); SetTextColor(mdc, RGB(255, 255, 255));
     RECT t = { 32, 24, w - 32, 80 };
-    DrawTextA(mdc, sn.page == 1 ? "Remap controller" : sn.page == 2 ? "About" : "Paused", -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextA(mdc, sn.page == 1 ? "Remap controller" : sn.page == 3 ? "Remap keyboard and mouse" : sn.page == 2 ? "About" : "Paused", -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     if (sn.page == 2) {
         SelectObject(mdc, f_small); SetTextColor(mdc, RGB(235, 235, 235));
         char ver[64]; snprintf(ver, sizeof ver, "Version: %s", app_version());
@@ -357,23 +365,26 @@ void menu_render(u32 *pix) {
         menu_dump(pix, w, h);
         return;
     }
-    if (sn.page) {   /* two columns: PS2 control on the left of each, its pad input on the right */
-        int cw = (w - 40) / 2;
-        for (int i = 0; i < RM_N; i++) {
-            int x0 = 20 + (i / RM_ROWS) * cw, y = 96 + (i % RM_ROWS) * ROW;
+    if (sn.page) {   /* two columns: the action on the left of each, its button on the right */
+        int cw = (w - 40) / 2, first = rm_first(sn.page), rows = rm_rows(sn.page), n = rm_n(sn.page);
+        for (int i = 0; i < n; i++) {
+            int x0 = 20 + (i / rows) * cw, y = 96 + (i % rows) * ROW;
             RECT r = { x0, y, x0 + cw - 8, y + ROW - 4 };
             if (i == sn.sel2) FillRect(mdc, &r, hi);
             SelectObject(mdc, f_small);
-            SetTextColor(mdc, i < RM_FIRST ? RGB(120, 170, 235) : RGB(235, 235, 235));
+            SetTextColor(mdc, i < first ? RGB(120, 170, 235) : RGB(235, 235, 235));
             RECT lr = { x0 + 12, y, x0 + cw - 20, y + ROW - 4 };
-            DrawTextA(mdc, i == RM_BACK ? "Back" : i == RM_RESET ? "Reset to defaults" : cfg_control_label(i - RM_FIRST),
+            DrawTextA(mdc, i == RM_BACK ? "Back" : i == RM_RESET ? "Reset to defaults" :
+                      i >= first ? cfg_action_label(i - first) : i == KM_LOOK ? "Mouse look" : "Mouse speed",
                       -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             SetTextColor(mdc, sn.capture && i == sn.sel2 ? RGB(255, 220, 120) : RGB(255, 255, 255));
             DrawTextA(mdc, sn.rm[i], -1, &lr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         }
         SelectObject(mdc, f_small); SetTextColor(mdc, RGB(150, 155, 165));
         RECT fr = { 32, h - 56, w - 32, h - 16 };
-        DrawTextA(mdc, sn.capture ? "Press the pad button, trigger or stick direction to use    Esc: cancel"
+        DrawTextA(mdc, sn.capture ? sn.page == 3 ? "Press the key or mouse button to use    Esc: cancel"
+                                                : "Press the pad button, trigger or stick direction to use    Esc: cancel"
+                                  : sn.page == 3 && (sn.sel2 == KM_LOOK || sn.sel2 == KM_SPEED) ? "Left/Right: change    Esc/Circle: back"
                                   : "Enter/Cross: rebind    Triangle/Delete: clear    Esc/Circle: back", -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         DeleteObject(bg); DeleteObject(hi);
         GdiFlush();
@@ -497,7 +508,8 @@ static void move(int d) {
 /* write the settings changed since the menu opened into wrc.ini (on close,
    on Exit game and when the window is closed with the menu open) */
 int menu_save_pending(void) {
-    const char *keys[IT_N + CFG_NKEYS], *vals[IT_N + CFG_NKEYS]; char buf[IT_N + CFG_NKEYS][72]; int nk = 0;   /* a monitor name: 63 + "#n" */
+    enum { MAXK = IT_N + 2 * CFG_NKEYS + 2 };
+    const char *keys[MAXK], *vals[MAXK]; char buf[MAXK][72]; int nk = 0;   /* a monitor name: 63 + "#n" */
     for (int i = 0; i < IT_N; i++) {
         if (!dirty[i] || !ini_key[i]) continue;
         ini_value(i, buf[nk], sizeof buf[nk]);
@@ -506,34 +518,67 @@ int menu_save_pending(void) {
     if (map_dirty) {   /* every binding: the file then holds the whole layout */
         for (int b = 0; b < CFG_NKEYS; b++) { cfg_pad_value(b, buf[nk], sizeof buf[nk]); keys[nk] = cfg_pad_key(b); vals[nk] = buf[nk]; nk++; }
     }
+    if (key_dirty) {
+        for (int b = 0; b < CFG_NKEYS; b++) { cfg_key_value(b, 0, buf[nk], sizeof buf[nk]); keys[nk] = cfg_key_setting(b); vals[nk] = buf[nk]; nk++; }
+        snprintf(buf[nk], sizeof buf[nk], "%d", g_cfg.mouse_look); keys[nk] = "mouse_look"; vals[nk] = buf[nk]; nk++;
+        snprintf(buf[nk], sizeof buf[nk], "%d", g_cfg.mouse_sens); keys[nk] = "mouse_sens"; vals[nk] = buf[nk]; nk++;
+    }
     if (!nk) return 0;
     int ok = config_save(keys, vals, nk);
     if (ok) {   /* clear the marks only once written: a failed save is tried again at the next close (Codex) */
         for (int i = 0; i < IT_N; i++) if (ini_key[i]) dirty[i] = 0;
-        map_dirty = 0;
+        map_dirty = key_dirty = 0;
     }
     return ok ? 1 : -1;   /* 1 saved, 0 nothing to save, -1 the save failed */
 }
 
-/* one action on the remap page; returns 1 to leave the page */
+/* one action on a remap page; returns 1 to leave the page */
 static int remap_action(int a) {
+    int first = rm_first(page), n = rm_n(page), rows = rm_rows(page), *changed = page == 3 ? &key_dirty : &map_dirty;
+    if (page == 3 && (sel2 == KM_LOOK || sel2 == KM_SPEED) && (a == A_LEFT || a == A_RIGHT || a == A_OK)) {
+        int v = g_cfg.mouse_sens + (a == A_LEFT ? -1 : 1);
+        if (sel2 == KM_LOOK) g_cfg.mouse_look = !g_cfg.mouse_look;
+        else if (v >= 1 && v <= 50) g_cfg.mouse_sens = v;
+        key_dirty = 1;
+        return 0;
+    }
     switch (a) {
-    case A_UP: sel2 = (sel2 + RM_N - 1) % RM_N; break;
-    case A_DOWN: sel2 = (sel2 + 1) % RM_N; break;
-    case A_LEFT: case A_RIGHT: { int c = sel2 / RM_ROWS, r = sel2 % RM_ROWS, nc = 1 - c;
-        int t = nc * RM_ROWS + r; sel2 = t < RM_N ? t : RM_N - 1; break; }
+    case A_UP: sel2 = (sel2 + n - 1) % n; break;
+    case A_DOWN: sel2 = (sel2 + 1) % n; break;
+    case A_LEFT: case A_RIGHT: { int c = sel2 / rows, r = sel2 % rows, nc = 1 - c;
+        int t = nc * rows + r; sel2 = t < n ? t : n - 1; break; }
     case A_BACK: return 1;
     case A_CLEAR:
-        if (sel2 >= RM_FIRST) { g_cfg.padmap[sel2 - RM_FIRST][0] = g_cfg.padmap[sel2 - RM_FIRST][1] = PS_NONE; map_dirty = 1; }
+        if (sel2 >= first) { int *m = page == 3 ? g_cfg.keys[sel2 - first] : g_cfg.padmap[sel2 - first]; m[0] = m[1] = 0; *changed = 1; }   /* 0 = none in both */
         break;
     case A_OK:
         if (sel2 == RM_BACK) return 1;
-        if (sel2 == RM_RESET) { cfg_pad_defaults(); map_dirty = 1; break; }
+        if (sel2 == RM_RESET) { if (page == 3) cfg_key_defaults(); else cfg_pad_defaults(); *changed = 1; break; }
         capture = 1; capture_t = GetTickCount();
-        LOG("menu: binding %s\n", cfg_control_label(sel2 - RM_FIRST));
+        LOG("menu: binding %s\n", cfg_control_label(sel2 - first));
         break;
     }
     return 0;
+}
+
+/* page 3: the same for a key or mouse button. The key's own message is dropped while capture is set, so it stays set
+   until the key is released: Enter just bound must not select a row, nor a held arrow move */
+static void capture_key(void) {
+    if (capture < 3 && GetTickCount() - capture_t > 8000) { capture = 0; LOG("menu: binding timed out\n"); return; }
+    if (!ntest && !gsgl_has_focus()) { if (capture == 3) capture = 0; else capture = 1; return; }
+    if (!ntest && capture < 3 && GetAsyncKeyState(VK_ESCAPE) & 0x8000) { capture = 0; LOG("menu: binding cancelled\n"); return; }
+    int vk = ntest ? test_vk : cfg_key_held(), b = sel2 - rm_first(3);
+    if (capture != 2) {
+        if (vk) return;
+        if (capture == 1) { capture = 2; return; }
+        capture = 0; memset(arrow_fresh, 0, sizeof arrow_fresh);
+        if (sel2 + 1 < rm_n(3)) sel2++;
+        return;
+    }
+    if (!vk) return;
+    g_cfg.keys[b][0] = vk; g_cfg.keys[b][1] = 0; key_dirty = 1; capture = 3;
+    char t[64]; cfg_key_value(b, 0, t, sizeof t);
+    LOG("menu: %s -> key %s\n", cfg_control_label(b), t);
 }
 
 /* capture: wait until nothing is held, then take the first input pressed (8 s at most) */
@@ -543,15 +588,14 @@ static void capture_step(void) {
     int s = pad_capture();
     if (capture == 1) { if (!s) capture = 2; return; }
     if (!s) return;
-    int b = sel2 - RM_FIRST;
+    int b = sel2 - rm_first(1);
     g_cfg.padmap[b][0] = s; g_cfg.padmap[b][1] = PS_NONE; map_dirty = 1;
     LOG("menu: %s -> %s\n", cfg_control_label(b), cfg_source_name(s));
     capture = 0;
-    if (sel2 + 1 < RM_N) sel2++;              /* on to the next control */
+    if (sel2 + 1 < rm_n(1)) sel2++;              /* on to the next control */
     pad_prev = 0xffff; rep_armed = 0;         /* the press is not a menu action: wait for its release */
 }
 
-static int ntest;              /* MENU_TEST, below */
 static int test_next(void);
 
 /* ---- the pause loop ---------------------------------------------------------------- */
@@ -580,8 +624,9 @@ static void run_menu(void) {
         if (quiet) n = 0;
         if (!quiet && ntest > 0) { int t = test_next(); if (t != A_NONE && n < 24) act[n++] = t; }   /* MENU_TEST */
         if (capture) {   /* binding: only Esc (keyboard) cancels; pad input goes to the binding */
-            for (int k = 0; k < n; k++) if (act[k] == A_BACK) { capture = 0; LOG("menu: binding cancelled\n"); }
-            if (capture) capture_step();
+            if (page == 3) capture_key();   /* it reads Esc itself: Backspace is a key to bind */
+            else for (int k = 0; k < n; k++) if (act[k] == A_BACK) { capture = 0; LOG("menu: binding cancelled\n"); }
+            if (capture && page == 1) capture_step();
             pad_prev = pad_prev == 0xffff ? 0xffff : pad_menu_buttons();
             n = 0;
         } else n += pad_actions(act + n, 24 - n);
@@ -591,7 +636,7 @@ static void run_menu(void) {
             n = 0;
         }
         if (page) {
-            for (int k = 0; k < n && !capture && page == 1; k++) if (remap_action(act[k])) { page = 0; break; }
+            for (int k = 0; k < n && !capture && page != 2; k++) if (remap_action(act[k])) { page = 0; break; }
             n = 0;
         }
         for (int k = 0; k < n && !done; k++) {
@@ -602,7 +647,8 @@ static void run_menu(void) {
             case A_BACK: done = 1; break;
             case A_OK:
                 if (sel == IT_RESUME) done = 1;
-                else if (sel == IT_REMAP) { page = 1; sel2 = RM_FIRST; }
+                else if (sel == IT_REMAP) { page = 1; sel2 = rm_first(1); }
+                else if (sel == IT_KEYS) { page = 3; sel2 = rm_first(3); }
                 else if (sel == IT_ABOUT) { page = 2; n = 0; }
                 else if (sel == IT_LOGS) open_log_folder();
                 else if (sel == IT_COPYLOG) copylog_state = copy_log();
@@ -636,10 +682,10 @@ static void run_menu(void) {
 }
 
 /* MENU_TEST=<frame>:<key>,<key>,... (debug): open the menu at that frame and
-   feed it one key every 4 passes: up down left right ok back */
-static int test_keys[64], ntest = -1, test_pos; static u64 test_at;
+   feed it one key every 4 passes: up down left right ok back clear; k<code> holds that virtual key for 4 passes (binding) */
+static int test_keys[64], test_loaded, test_pos; static u64 test_at;
 static void test_load(void) {
-    ntest = 0;
+    test_loaded = 1;
     const char *e = getenv("MENU_TEST");
     if (!e) return;
     test_at = strtoull(e, 0, 10);
@@ -647,7 +693,7 @@ static void test_load(void) {
     while (p && *p && ntest < 64) {
         p++;
         int a = !strncmp(p, "up", 2) ? A_UP : !strncmp(p, "down", 4) ? A_DOWN : !strncmp(p, "left", 4) ? A_LEFT :
-                !strncmp(p, "right", 5) ? A_RIGHT : !strncmp(p, "ok", 2) ? A_OK : !strncmp(p, "back", 4) ? A_BACK : !strncmp(p, "clear", 5) ? A_CLEAR : A_NONE;
+                !strncmp(p, "right", 5) ? A_RIGHT : !strncmp(p, "ok", 2) ? A_OK : !strncmp(p, "back", 4) ? A_BACK : !strncmp(p, "clear", 5) ? A_CLEAR : *p == 'k' ? 1000 + atoi(p + 1) : A_NONE;
         if (a != A_NONE) test_keys[ntest++] = a;
         p = strchr(p, ',');
     }
@@ -656,8 +702,12 @@ static void test_load(void) {
 /* run_menu asks for the next scripted key (A_NONE: none this pass) */
 static int test_next(void) {
     static int pass;
-    if (test_pos >= ntest || ++pass % 4) return A_NONE;
-    return test_keys[test_pos++];
+    if (++pass % 4) return A_NONE;
+    test_vk = 0;
+    if (test_pos >= ntest) return A_NONE;
+    int a = test_keys[test_pos++];
+    if (a >= 1000) { test_vk = a - 1000; return A_NONE; }
+    return a;
 }
 
 /* pad.c: a player's gamepad was disconnected: open the menu at the next vblank (EE thread, as pad.c) */
@@ -665,7 +715,7 @@ void menu_request_open(void) { open_request = 1; unplug_open = 1; }
 
 /* every vblank, on the EE thread (kernel.c) */
 void menu_vsync(void) {
-    if (ntest < 0) test_load();
+    if (!test_loaded) test_load();
     if (ntest > 0 && g_frame == test_at) open_request = 1;
     if (g_turbo_cli || !gsgl_window_shown()) return;
     int b2[2]; pad_menu_buttons2(b2);
