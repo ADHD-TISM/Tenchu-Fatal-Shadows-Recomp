@@ -1,8 +1,8 @@
 # Tenchu: Fatal Shadows Recomp
 
-> **Early work in progress, but playable.** The game boots, the menus and story
-> pages work, and the first mission plays with sound: sneaking, fighting, dying
-> and saving. Little of the game is checked yet (see below). Install it with
+> **Playable, still in testing.** Mission 1 has been played from start to finish
+> and mission 2 in part, with sound and saving. The later missions are not
+> checked yet (see below). Install it with
 > [RecompLauncher](https://recomplauncher.com) from the
 > [latest release](https://github.com/ADHD-TISM/Tenchu-Fatal-Shadows-Recomp/releases),
 > or build it yourself from source. If the game reaches code that was not
@@ -30,27 +30,30 @@ reads the code from your disc and generates the C sources on your PC.
 
 ## What works
 
-Checked by hand once, and with scripted runs:
+Checked by hand and with scripted runs:
 
 - Boot, logos, the opening movie, the title screen, the menus and the story
   pages, with music and voices. Memory card saves (files next to the game).
-- Mission 1 (Hagakure Village): running, jumping, crouching, items, fighting
-  a guard, "Mission Failed" and its menu. Textures, the HUD and the depth fog
-  draw right.
+- Mission 1 (Hagakure Village), completed several times, and part of mission 2:
+  running, jumping, sneaking, swimming, items, fighting, "Mission Failed" and
+  its menu.
 - 60 fps in real time in the level, on a fast PC.
 - Keyboard and gamepads (Xbox, PlayStation, Switch and others through SDL 3,
   which the setup step downloads), with vibration, a dead zone setting and
   button remapping. See "Gamepads" below.
+- Mouse look, and remapping of the keyboard and mouse.
+- God mode, in the Esc menu.
 - Widescreen 16:9, 21:9 and 32:9: a wider 3D view; menus and story pages keep
-  their 4:3 shape. The in-game HUD stretches.
+  their 4:3 shape. The in-game HUD and pause text keep their shape too.
 - The opening movie plays on the first launch and is skipped after that
   (setting "Opening movie": after the first launch, always, never). The
   SEGA, K2 and FromSoftware logos always show.
 - Internal resolution up to 8x, picture filters (FSR 1 among them), windowed or
   full screen, V-Sync.
 
-Not checked yet: anything past the first fight of mission 1, the other
-missions and characters, cut scenes in the levels, two-player modes.
+Not checked yet: the rest of mission 2 and everything after it, bosses, the
+other characters, two-player modes. If you get further, please open an issue
+and say how it went.
 
 ## Gamepads
 
