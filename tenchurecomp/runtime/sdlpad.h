@@ -5,6 +5,5 @@ typedef struct { WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } xi_gamepad;
 typedef struct { DWORD packet; xi_gamepad g; } xi_state;
 typedef struct { WORD left, right; } xi_vibration;     /* left = low-frequency (large) motor */
 int plat_sdlpad_open(char *why, int n);   /* 1: SDL3.dll loaded, plat_xinput_* read SDL; else why says why not */
-void plat_sdlpad_pump(void);              /* SDL's pads: new states, connects and disconnects (no-op without it) */
 DWORD plat_xinput_get(DWORD idx, xi_state *s);      /* 0 = a pad is there */
 DWORD plat_xinput_set(DWORD idx, xi_vibration *v);

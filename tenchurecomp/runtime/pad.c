@@ -191,7 +191,6 @@ int pad_menu_buttons2(int b2[2]) {
     b2[0] = b2[1] = 0;
     if (!xi_tried) xi_load();
     if (!xi_get) return 0;
-    plat_sdlpad_pump();      /* the menu pauses the game: no vblank does it then */
     extern volatile int g_menu_open;
     /* a player's slot: only when pad_vsync found a pad in it (it keeps the miss count); while the
        game is paused g_frame stands still, and no one else reads a slot without a player, so there
@@ -936,7 +935,6 @@ static void write_frame(int port, int slot, const pad_in *in, int plugged) {
 
 void pad_vsync(void) {
     static u16 last[2]; static int was[2] = { -1, -1 };
-    plat_sdlpad_pump();      /* every vblank, a --turbo or --no-window run too (Codex) */
     for (int p = 0; p < 2; p++) {
         pad_in in;
         int plugged = read_host(p, &in);

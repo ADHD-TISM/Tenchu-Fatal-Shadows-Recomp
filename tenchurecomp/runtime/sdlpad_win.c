@@ -1,8 +1,9 @@
 /* Gamepads through SDL3.dll, read in XInput's layout, so PlayStation 4/5, Switch Pro and DirectInput
  * pads work as well as Xbox ones. Taken from the BMX 2 recomp (runtime/sdlpad_win.c). SDL3.dll (the
  * official release, zlib licence) is loaded at run time from the exe's folder; the launcher's setup puts
- * it there. Without it pad.c uses XInput itself. Only SDL's gamepad part is used: no SDL window and no
- * event loop (the pads are read on the EE thread). SDL_UpdateGamepads reads them and finds new ones,
+ * it there. Without it pad.c uses XInput itself. Only SDL's gamepad part is used, on a thread of its own:
+ * Windows takes 0.13 to 0.19 s to open a pad that connects, which stopped the game and its sound. The game
+ * reads the thread's last states (at most ~2 ms old). SDL_UpdateGamepads reads the pads and finds new ones,
  * SDL_PeepEvents takes the connect/disconnect events, and the rest of the queue is flushed. The SDL3
  * ABI used here (functions, enums, the gamepad device event) is stable within SDL 3.x. */
 #include "rt.h"
@@ -50,9 +51,13 @@ static struct {
     const char *(*GetGamepadName)(void *);
     void (*QuitSubSystem)(unsigned);
 } S;
-static int sdl_on;
-static void *slot[4];
+static void *slot[4];                   /* these two: the pad thread only */
 static unsigned slot_id[4];
+/* shared with the game, under lock */
+static SRWLOCK lock = SRWLOCK_INIT;
+static struct { int there; xi_state st; xi_vibration want; int send; } pub[4];   /* send: 1 a new value, 2 one that was refused */
+static HANDLE pad_thread, pad_ready; static volatile LONG pad_stop;
+static int open_ok, open_n; static char *open_why;   /* plat_sdlpad_open's, until pad_ready */
 
 static void add_pad(unsigned id) {
     for (int i = 0; i < 4; i++) if (slot[i] && slot_id[i] == id) return;   /* already open */
@@ -65,14 +70,7 @@ static void add_pad(unsigned id) {
     LOG("pad: SDL: %s is gamepad %d\n", n ? n : "a controller", k + 1);
 }
 
-static void sdl_close_all(void) {
-    if (!sdl_on) return;
-    sdl_on = 0;
-    for (int k = 0; k < 4; k++) slot[k] = NULL;
-    S.QuitSubSystem(SDL_INIT_GAMEPAD);
-}
-
-int plat_sdlpad_open(char *why, int n) {
+static int sdl_start(char *why, int n) {
     /* wide characters: a game folder with letters outside the ANSI code page must work too */
     wchar_t path[MAX_PATH + 16];
     DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
@@ -93,21 +91,16 @@ int plat_sdlpad_open(char *why, int n) {
     S.SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");   /* the window is not SDL's: read pads always, as XInput does */
     S.SetHint("SDL_JOYSTICK_THREAD", "1");                    /* device-change notifications on SDL's own thread (SDL3's default; set for older 3.x) */
     if (!S.Init(SDL_INIT_GAMEPAD)) { snprintf(why, n, "SDL_Init failed: %s", S.GetError()); return 0; }
-    sdl_on = 1;
-    /* at exit, after pad.c's motor stop (registered later, so it runs first): close the pads, which
-       lets SDL send a queued stop to PlayStation/Switch pads before the process ends */
-    atexit(sdl_close_all);
     int cnt = 0;
     unsigned *ids = S.GetGamepads(&cnt);
     for (int i = 0; ids && i < cnt; i++) add_pad(ids[i]);
     S.free(ids);
-    /* their connect events stay queued: plat_sdlpad_pump sees the IDs already open and skips them */
+    /* their connect events stay queued: pump sees the IDs already open and skips them */
     snprintf(why, n, "SDL %d.%d.%d", v / 1000000, v / 1000 % 1000, v % 1000);
     return 1;
 }
 
-void plat_sdlpad_pump(void) {
-    if (!sdl_on) return;
+static void pump(void) {
     S.UpdateGamepads();
     sdl_event e[16]; int got;
     while ((got = S.PeepEvents(e, 16, SDL_GETEVENT, SDL_EVENT_GAMEPAD_ADDED, SDL_EVENT_GAMEPAD_REMOVED)) > 0)
@@ -117,6 +110,7 @@ void plat_sdlpad_pump(void) {
                 if (slot[k] && slot_id[k] == e[i].gdevice.which) {
                     LOG("pad: SDL: gamepad %d disconnected\n", k + 1);
                     S.CloseGamepad(slot[k]); slot[k] = NULL;
+                    AcquireSRWLockExclusive(&lock); pub[k].there = pub[k].send = 0; ReleaseSRWLockExclusive(&lock);   /* nothing is left for the next pad in it */
                 }
         }
     S.FlushEvents(0, 0xffff);   /* button/axis events and the rest: the pads are read directly */
@@ -125,8 +119,8 @@ void plat_sdlpad_pump(void) {
 /* SDL's y grows downwards. A centred stick stays 0 (a dead zone of 0 must see it as centred: Codex) */
 static SHORT up(short v) { return v <= -32767 ? 32767 : (SHORT)-v; }
 
-DWORD plat_xinput_get(DWORD idx, xi_state *s) {
-    if (idx > 3 || !slot[idx] || !S.GamepadConnected(slot[idx])) return 1167;   /* ERROR_DEVICE_NOT_CONNECTED */
+static DWORD read_pad(int idx, xi_state *s) {
+    if (!slot[idx] || !S.GamepadConnected(slot[idx])) return 1167;   /* ERROR_DEVICE_NOT_CONNECTED */
     void *c = slot[idx];
     /* SDL3 names the face buttons by position: south is Xbox A (PS2 Cross), east B, west X, north Y */
     static const struct { int b; WORD xb; } map[] = {
@@ -148,8 +142,65 @@ DWORD plat_xinput_get(DWORD idx, xi_state *s) {
     return 0;
 }
 
+static DWORD WINAPI pad_main(void *arg) {
+    (void)arg;
+    open_ok = sdl_start(open_why, open_n);
+    int ok = open_ok; DWORD retry[4] = { 0 };
+    for (int first = 1; ok && !pad_stop; first = 0) {
+        int any = 0;
+        pump();
+        for (int k = 0; k < 4; k++) {
+            xi_state s; int there = read_pad(k, &s) == 0;
+            any |= there;
+            AcquireSRWLockExclusive(&lock);
+            pub[k].there = there;
+            if (there) pub[k].st = s; else pub[k].send = 0;
+            xi_vibration v = pub[k].want;
+            int send = pub[k].send == 1 || (pub[k].send == 2 && (int)(GetTickCount() - retry[k]) >= 0);
+            if (send) pub[k].send = 0;
+            ReleaseSRWLockExclusive(&lock);
+            /* XInput motors run until the next value; SDL caps a rumble at about 65 s */
+            if (send && !S.RumbleGamepad(slot[k], v.left, v.right, v.left || v.right ? 0xffffffffu : 0)) {
+                retry[k] = GetTickCount() + 1000;   /* refused (a wireless blip): again in a second; a newer value goes at once */
+                AcquireSRWLockExclusive(&lock); if (!pub[k].send) pub[k].send = 2; ReleaseSRWLockExclusive(&lock);
+            }
+        }
+        if (first) SetEvent(pad_ready);
+        Sleep(any ? 2 : 50);
+    }
+    for (int k = 0; ok && k < 4; k++) if (slot[k]) S.RumbleGamepad(slot[k], 0, 0, 0);   /* the exit: no motor stays on */
+    if (ok) S.QuitSubSystem(SDL_INIT_GAMEPAD);   /* closes the pads, which lets SDL send a queued stop to PlayStation/Switch pads */
+    else SetEvent(pad_ready);
+    return 0;
+}
+
+static void sdl_close_all(void) {
+    pad_stop = 1;
+    WaitForSingleObject(pad_thread, 1000);
+}
+
+int plat_sdlpad_open(char *why, int n) {
+    open_why = why; open_n = n;
+    pad_ready = CreateEventA(NULL, TRUE, FALSE, NULL);
+    pad_thread = pad_ready ? CreateThread(NULL, 0, pad_main, NULL, 0, NULL) : NULL;
+    if (!pad_thread) { snprintf(why, n, "no thread for it"); return 0; }
+    WaitForSingleObject(pad_ready, INFINITE);    /* the pads that are there already are open and read */
+    if (open_ok) atexit(sdl_close_all);
+    return open_ok;
+}
+
+DWORD plat_xinput_get(DWORD idx, xi_state *s) {
+    if (idx > 3) return 1167;
+    AcquireSRWLockShared(&lock);
+    int there = pub[idx].there; if (there) *s = pub[idx].st;
+    ReleaseSRWLockShared(&lock);
+    return there ? 0 : 1167;   /* ERROR_DEVICE_NOT_CONNECTED */
+}
+
 DWORD plat_xinput_set(DWORD idx, xi_vibration *v) {
-    if (idx > 3 || !slot[idx]) return 1167;
-    /* XInput motors run until the next value; SDL caps a rumble at about 65 s */
-    return S.RumbleGamepad(slot[idx], v->left, v->right, v->left || v->right ? 0xffffffffu : 0) ? 0 : 1167;   /* refused: pad.c tries again */
+    if (idx > 3) return 1167;
+    AcquireSRWLockExclusive(&lock);
+    int there = pub[idx].there; if (there) { pub[idx].want = *v; pub[idx].send = 1; }
+    ReleaseSRWLockExclusive(&lock);
+    return there ? 0 : 1167;
 }

@@ -257,6 +257,20 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
 - Simulated monitor, 110 s, gaps before -> after: 239.76 Hz with a miss a second 7 -> 0; 59.94 Hz with a miss every 4 s
   7 -> 1, every 8 s (90 s run) 1 -> 0. A 60 Hz monitor that misses one every second still runs dry (59 fps).
 
+## Short stops of the whole game (2026-12-23)
+
+- OpenGL, first run after an install (AMD): the driver builds its own version of the draw shader per blend on/off, depth
+  attached or not, colour mask and target format (RGBA8 or the colour-wrap pass's RGBA32F), 0.23 to 0.34 s each at the
+  first draw. gl_warm_up (gs_gl.c) draws one triangle with each of the 15 of mission 1 before the game starts: ~5 s once,
+  10 ms later. To test a first run, start the exe from a folder it never ran in: the driver stores by path.
+  A state of a later level that is not listed still stops the game once.
+- A controller that connects: Windows takes 0.13 to 0.19 s to open it. All of SDL now runs on its own thread
+  (sdlpad_win.c), polled about every 2 ms (50 ms without a pad); the game reads the last state.
+
+- Vibration: 0x00146660(a0 player, a1 small, a2 large, a3 frames) is the game's request; it goes out from 0x005bd440.
+  A normal hit asks for it only when the attacker (+0x1614 of the one hit) is player 1 (0x001d5710): no vibration when a
+  guard hits her is the PS2 game's own design (19 scripted hits, 0 requests).
+
 ## Text in wide pictures (2026-12-22)
 
 - layers_2d = native draws flat pieces on whole console pixels. squeeze_hud first makes the HUD and pause text narrower

@@ -1545,6 +1545,34 @@ static void gl_dev_draw_batch(const dev_batch *b, const gs_vertex *v, u32 n) {
     }
 }
 
+/* The driver builds its own version of the draw shader for each blend on/off, colour mask and depth use, at the first
+ * draw with it: 0.23 to 0.34 s each (AMD, first run after an install; stored by the driver after that), which stopped
+ * the game and its sound. One small triangle with each, before the game starts. The states are those of mission 1. */
+static void gl_warm_up(void) {
+    static const struct { u8 wide, blend, depth, mask; } st[] = {   /* wide: the colour-wrap pass's float target; mask r 1 g 2 b 4 a 8 */
+        { 0, 0, 0, 15 }, { 0, 0, 1, 15 }, { 0, 1, 0, 15 }, { 0, 1, 1, 15 }, { 0, 0, 0, 7 }, { 0, 0, 1, 7 }, { 0, 1, 0, 7 }, { 0, 1, 1, 7 },
+        { 0, 0, 0, 14 }, { 0, 0, 1, 0 }, { 1, 0, 0, 15 }, { 1, 0, 1, 15 }, { 1, 1, 0, 15 }, { 1, 1, 1, 15 }, { 1, 0, 0, 14 },
+    };
+    LARGE_INTEGER t0, t1, fq; QueryPerformanceCounter(&t0); QueryPerformanceFrequency(&fq);
+    dtex c = gl_dev_tex_new(64, 64, DF_RGBA8), w = gl_dev_tex_new(64, 64, DF_RGBA32F), z = gl_dev_tex_new(64, 64, DF_D32F);
+    gs_vertex v[3] = { { 0 } }; v[1].x = 32; v[2].y = 32;
+    for (int k = 0; k < (int)(sizeof st / sizeof st[0]); k++) {
+        dev_batch b = { 0 };
+        b.color = st[k].wide ? w : c; b.depth = st[k].depth ? z : 0; b.vw = b.vh = 64; b.scissor[2] = b.scissor[3] = 64;
+        b.ztest = st[k].depth ? 2 : 0;   /* 2: ALWAYS; writing depth or not is the same version */
+        for (int i = 0; i < 4; i++) b.cm[i] = st[k].mask >> i & 1;
+        b.blend = st[k].blend; b.pass0 = 1; b.u.atst = 1; b.u.rtsize[0] = b.u.rtsize[1] = 64;
+        gl_dev_draw_batch(&b, v, 3);
+        glFinish(); gsgl_pump();   /* up to 5 s in all: Windows must not call the window dead */
+    }
+    static const int all[4] = { 0, 0, 64, 64 }, cm[3][4] = { { 1, 1, 1, 1 }, { 1, 1, 1, 0 }, { 0, 1, 1, 1 } }; static const u32 none[4];
+    for (int k = 0; wprog && k < 3; k++) gl_dev_resolve(c, 64, 64, all, cm[k], w, w, 0, none);
+    glFinish();
+    gl_dev_tex_free(c); gl_dev_tex_free(w); gl_dev_tex_free(z);
+    QueryPerformanceCounter(&t1);
+    LOG("gs: OpenGL shader versions ready in %.0f ms\n", (t1.QuadPart - t0.QuadPart) * 1000.0 / fq.QuadPart);
+}
+
 /* dispatch: Vulkan draws when GS_RENDERER=vulkan made its device (gs_vk.c), else OpenGL */
 extern int g_vkdev;
 dtex vkd_tex_new(int, int, int); void vkd_tex_free(dtex); void vkd_tex_upload(dtex, int, int, int, int, const u32 *);
@@ -2891,6 +2919,7 @@ int gsgl_init(int show_window, int scale) {
     glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(gs_vertex), (void *)offsetof(gs_vertex, fog));
     for (int i = 0; i < 4; i++) glEnableVertexAttribArray(i);
     if (shown && !vkmode) { glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); SwapBuffers(dc); }
+    gl_warm_up();
     gsgl_pump();
     return 1;
 }
