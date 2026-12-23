@@ -261,6 +261,7 @@ static void set(const char *k, char *v, int line) {
     }
     else if (!_stricmp(k, "intro_seen")) g_cfg.intro_seen = as_bool(v);
     else if (!_stricmp(k, "rumble")) g_cfg.rumble = as_bool(v);
+    else if (!_stricmp(k, "god_mode")) g_cfg.god_mode = as_bool(v);
     else if (!_stricmp(k, "pad1")) g_cfg.pad1 = !_stricmp(v, "gamepad2") || !_stricmp(v, "2") ? 1 : 0;
     else if (!_stricmp(k, "pad2")) g_cfg.pad2 = !_stricmp(v, "off") || !_stricmp(v, "0") ? 0 : !_stricmp(v, "gamepad1") ? 2 : 1;
     /* debug switches the runtime reads from the environment (once, lazily) */

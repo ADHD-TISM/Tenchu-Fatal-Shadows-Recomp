@@ -90,6 +90,13 @@ every key. Left, right, middle and the two side mouse buttons can be bound
 there (`mouse1` to `mouse5` in `tenchu.ini`). With mouse look on, they work
 once a click in the window has caught the mouse.
 
+## God mode
+
+"God mode" in the Esc menu (`god_mode = 1` in `tenchu.ini`) keeps player 1's
+health full. Hits still knock her back. Falling into a pit or deep water still
+kills her. A hit does not cost the 50-point bonus for taking no damage. It is
+off by default, and the setting is saved.
+
 ## Monitor
 
 The window opens on the monitor set in the Esc menu ("Monitor": Auto,

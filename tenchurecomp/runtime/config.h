@@ -57,6 +57,7 @@ typedef struct {
     int gamepad;            /* 0 = ignore gamepads */
     int deadzone;           /* stick dead zone in percent, -1 = XInput's own values */
     int rumble;             /* 1 = gamepad vibration when the game asks for it */
+    int god_mode;           /* 1 = player 1 loses no health (pad.c pad_god_mode) */
     int mouse_look;         /* 1 = a click in the window captures the mouse; its movement turns the camera itself (pad.c cam_look) */
     int mouse_sens;         /* mouse_look: 0.0004 radians per mouse count per step, 1-50 (4 = 0.09 degrees) */
     int pad1;               /* player 1's gamepad: 0 the first one found, 1 the second (a PC that shows one pad twice, Steam Input...) */

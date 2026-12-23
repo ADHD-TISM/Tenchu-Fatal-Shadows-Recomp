@@ -38,10 +38,12 @@ static volatile int open_request;
 
 /* ---- items ---------------------------------------------------------------------- */
 enum { IT_RESUME, IT_HDR_DISPLAY, IT_WIDE, IT_ASPECT, IT_FILTER, IT_FULL, IT_VSYNC, IT_SCALE, IT_MONITOR, IT_2D, IT_SKIP,
-       IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD1, IT_PAD2, IT_REMAP, IT_KEYS, IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_EXIT, IT_N };
+       IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD1, IT_PAD2, IT_REMAP, IT_KEYS,
+       IT_HDR_CHEATS, IT_GOD, IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_EXIT, IT_N };
 static const char *const label[IT_N] = {
     "Resume", "Display", "Widescreen", "Picture shape", "Filter", "Fullscreen", "Vsync", "3D resolution", "Monitor", "Menus and HUD", "Skip intro movie",
-    "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 1 pad", "Player 2 pad", "Remap controller", "Remap keyboard and mouse", "Open log folder", "Copy log", "About", "Exit game",
+    "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 1 pad", "Player 2 pad", "Remap controller", "Remap keyboard and mouse",
+    "Cheats", "God mode", "Open log folder", "Copy log", "About", "Exit game",
 };
 
 /* the remap pages, 1 the gamepad and 3 the keyboard and mouse: Back, Reset, on page 3 the two mouse settings, then one
@@ -144,12 +146,12 @@ static int copy_log(void) {
     free(buf);
     return ok ? 1 : -2;
 }
-static int is_header(int i) { return i == IT_HDR_DISPLAY || i == IT_HDR_SOUND || i == IT_HDR_CONTROLS; }
+static int is_header(int i) { return i == IT_HDR_DISPLAY || i == IT_HDR_SOUND || i == IT_HDR_CONTROLS || i == IT_HDR_CHEATS; }
 static const char *const ini_key[IT_N] = {
     [IT_WIDE] = "widescreen", [IT_ASPECT] = "aspect", [IT_FILTER] = "filter", [IT_FULL] = "fullscreen",
     [IT_VSYNC] = "vsync", [IT_SCALE] = "scale", [IT_2D] = "layers_2d", [IT_VOLUME] = "volume", [IT_PAD] = "gamepad",
     [IT_RUMBLE] = "rumble", [IT_DEADZONE] = "deadzone", [IT_PAD1] = "pad1", [IT_PAD2] = "pad2", [IT_SKIP] = "skip_intro",
-    [IT_MONITOR] = "monitor",
+    [IT_MONITOR] = "monitor", [IT_GOD] = "god_mode",
 };
 /* Monitor row (gs_gl.c: the monitors found at start-up; config.c monitor_choose; from Mat Hoffman 2): Auto,
    Primary, then each monitor by its own name; the window moves there at the next start */
@@ -193,6 +195,7 @@ static void value_text(int i, char *out, size_t n) {
     case IT_VOLUME: snprintf(out, n, "%d%%", g_spu_volume); break;
     case IT_PAD: snprintf(out, n, "%s", g_cfg.gamepad ? "On" : "Off"); break;
     case IT_RUMBLE: snprintf(out, n, "%s", g_cfg.rumble ? "On" : "Off"); break;
+    case IT_GOD: snprintf(out, n, "%s", g_cfg.god_mode ? "On" : "Off"); break;
     case IT_DEADZONE: if (g_cfg.deadzone < 0) snprintf(out, n, "Default"); else snprintf(out, n, "%d%%", g_cfg.deadzone); break;
     case IT_SKIP: snprintf(out, n, "%s", ((const char *[]){ "After first launch", "Always", "Never" })[g_cfg.skip_intro]); break;
     case IT_PAD1: snprintf(out, n, "%s", g_cfg.pad1 ? "Second gamepad" : "First gamepad"); break;
@@ -219,7 +222,7 @@ static void ini_value(int i, char *out, size_t n) {
     case IT_DEADZONE: if (g_cfg.deadzone < 0) snprintf(out, n, "default"); else snprintf(out, n, "%d", g_cfg.deadzone); break;
     case IT_WIDE: snprintf(out, n, "%s", ((const char *[]){ "0", "1", "21:9", "32:9" })[g_cfg.widescreen]); break;
     default: snprintf(out, n, "%d", i == IT_VSYNC ? g_cfg.vsync :
-                      i == IT_PAD ? g_cfg.gamepad : g_cfg.rumble); break;
+                      i == IT_PAD ? g_cfg.gamepad : i == IT_GOD ? g_cfg.god_mode : g_cfg.rumble); break;
     }
 }
 
@@ -249,6 +252,7 @@ static void change(int i, int dir) {
                       if (v == g_spu_volume) return; g_spu_volume = v; break; }
     case IT_PAD: g_cfg.gamepad = !g_cfg.gamepad; break;
     case IT_RUMBLE: g_cfg.rumble = !g_cfg.rumble; break;
+    case IT_GOD: g_cfg.god_mode = !g_cfg.god_mode; break;
     case IT_DEADZONE: {   /* Default, 5 to 40 in steps of 5 */
         int k = g_cfg.deadzone < 0 ? 0 : (g_cfg.deadzone + 4) / 5;
         if (k > 8) k = 8;
@@ -302,7 +306,7 @@ static void snapshot(void) {
     if (!same) touched();   /* the presenting thread draws and uploads it again */
 }
 
-/* debug: MENU_DUMP=<file.ppm> saves the remap and About pages each time they are drawn */
+/* debug: MENU_DUMP=<file.ppm> saves the menu each time it is drawn */
 static void menu_dump(const u32 *pix, int w, int h) {
     static int init; static const char *d; if (!init) { init = 1; d = getenv("MENU_DUMP"); }
     FILE *f = d ? fopen(d, "wb") : 0;
@@ -428,6 +432,7 @@ void menu_render(u32 *pix) {
         u32 c = bits[k];
         pix[k] = ((c >> 16) & 0xff) | (c & 0xff00) | ((c & 0xff) << 16) | (232u << 24);
     }
+    menu_dump(pix, w, h);
 }
 
 /* ---- input --------------------------------------------------------------------------- */

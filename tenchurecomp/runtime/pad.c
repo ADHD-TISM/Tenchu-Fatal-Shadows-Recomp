@@ -434,6 +434,20 @@ void pad_sneak_turn(void) {
     ee.fpr[12].f = sneak_yaw; cam_turn(sneak_yaw);   /* the camera with her, not 20% a frame behind */
     sneak_yaw = 0.f; sneak_late = 0;
 }
+/* God mode (menu, god_mode). Character object s (GW(4)): +0x1556 0 = player 1, +0x80 health, +0x84 full health,
+   +0x16f8 bit 1 = the game's own "this hit takes no health" (0x001e7550 tests and clears it, the hit still shows).
+   hit: 0x001e7550 starts. Else once a frame: health back to full, for the losses that do not go through there (state
+   0x0018cf60 takes 32 to 42 of 100, at least 20 frames apart). Dead stays dead, and a pit or deep water still kills: she would fall for ever. */
+void pad_god_mode(int hit) {
+    u32 s = GW(4) & 0x1fffffffu;
+    if (s < 0x100000 || s >= AP_RAM - 0x2000 || *(s16 *)(ee_ram + s + 0x1556)) return;
+    float *hp = (float *)(ee_ram + s + 0x80), full = hp[1];
+    if (!(hp[0] >= 1.f)) return;
+    if (hit) { *(u32 *)(ee_ram + s + 0x16f8) |= 2; return; }
+    if (!(full > hp[0] && full <= 10000.f)) return;
+    hp[0] = hp[2] = full;
+    *(float *)(ee_ram + 0x672130) = *(float *)(ee_ram + 0x672138) = full;   /* the health bar: before and now */
+}
 static void cam_look(float yaw, float pitch) {
     u32 o = cam_find();
     if (!o || o != cam_hold_obj) { cam_release(); cam_hold_obj = o; if (!o) return; }

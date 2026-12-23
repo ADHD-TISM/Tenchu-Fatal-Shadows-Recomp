@@ -247,6 +247,21 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
   its own middle. The sky layer (depth 1) is wide already and was squeezed twice. A flame shining through the edge of a
   post in front of it is there at 4:3 too.
 
+## God mode (2026-12-22)
+
+- The character object starts 0x20 into its heap block (the offsets of "Autopilot" minus 0x20): +0x80 health,
+  +0x84 full health, +0x88 health before the last hit, +0x1556 0 = player 1 (0x0017e930), +0x16f8 flags.
+  Health bar: 0x00672138 now, 0x00672130 before.
+- Every hit runs 0x001e7550 (a0 the one hit, f12 the damage). It tests bit 1 of +0x16f8: set = the hit takes no health
+  and the bit is cleared. god_mode sets it for player 1 (HOOKS, pad.c pad_god_mode).
+- Losses outside it: state 10 (0x0018cf60: 32 to 42 at 0x0018d79c, at least 20 frames apart; not identified), covered by
+  the refill once a frame at 0x001dbbe0. A fall of more than 800 units over a pit or water (0x001dbbe0) sets health to 0:
+  left alone on purpose. State 94 (0x001de3e0) does too, but 0x001ee7a0 starts it for player 1 only when she is dead.
+- State n = entry n of the pointer table at +0x10 of the character's data (+0x1574); 0x0017d520(a0 character, a1 n).
+- Score: a hit that takes health clears the byte 0x0068a278 (0x0028a070), worth 50 points at the end (0x0028a884). With god
+  mode it stays set.
+- Healing: 0x00224360 (f12 the amount, cut at full).
+
 ## RecompLauncher (2026-12-13)
 
 - `launcher/` is WRC's generic PS2 launcher (ps2launcher.py, mkmanifest.py, mkrelease.py,

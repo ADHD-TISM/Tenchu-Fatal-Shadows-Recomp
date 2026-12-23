@@ -330,6 +330,7 @@ u32 g_cam_runs;   /* runs of the game's camera update (fn 0x001f02f0): pad.c cam
 int ee_hook(u32 a) {
     if (a == 0x001f02f0u) { g_cam_runs++; return 0; }
     if (a == 0x0017ded0u) { extern void pad_sneak_turn(void); pad_sneak_turn(); return 0; }   /* the character turns */
+    if (a == 0x001e7550u || a == 0x001dbbe0u) { extern void pad_god_mode(int); if (g_cfg.god_mode) pad_god_mode(a == 0x001e7550u); return 0; }
     if (a == 0x001609b0u || a == 0x001608a0u) { ws_camera(); return 0; }
     if (a == 0x0015abf0u) {   /* the game's fatal error: printf-style message, then an endless error screen */
         char msg[160]; u32 p = GW(4); int k = 0;
