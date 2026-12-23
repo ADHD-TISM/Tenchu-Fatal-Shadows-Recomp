@@ -1625,12 +1625,13 @@ static int scene_sprites(const gs_draw_state *st, gs_vertex *v, u32 n, float k) 
     }
     return scene;
 }
-static void squeeze_hud(gs_draw_state *st, gs_vertex *v, u32 n, u32 width, float k) {
-    if ((st->prim != 1 && st->prim != 2) || width != (shown_w + 63) / 64 * 64) return;   /* Tenchu shows 510 of its 512 */
-    if (scene_sprites(st, v, n, k)) return;
+/* 1 = something was made narrower */
+static int squeeze_hud(gs_draw_state *st, gs_vertex *v, u32 n, u32 width, float k) {
+    if ((st->prim != 1 && st->prim != 2) || width != (shown_w + 63) / 64 * 64) return 0;   /* Tenchu shows 510 of its 512 */
+    if (scene_sprites(st, v, n, k)) return 0;
     /* perspective: a 3D batch. Without a texture and without a depth test q is left over */
-    if (st->tme || st->ztst != 1) for (u32 i = 0; i < n; i++) if (v[i].q != 1.0f) return;
-    if (st->ztst != 1) for (u32 i = 1; i < n; i++) if (v[i].z != v[0].z) return;   /* many depths: particles in the scene */
+    if (st->tme || st->ztst != 1) for (u32 i = 0; i < n; i++) if (v[i].q != 1.0f) return 0;
+    if (st->ztst != 1) for (u32 i = 1; i < n; i++) if (v[i].z != v[0].z) return 0;   /* many depths: particles in the scene */
     u32 per = st->prim == 2 ? 3 : 2;
     float cx = 0.5f * shown_w;
     float view_h = fminf((float)shown_h, (float)(st->scy1 - st->scy0 + 1));
@@ -1651,6 +1652,7 @@ static void squeeze_hud(gs_draw_state *st, gs_vertex *v, u32 n, u32 width, float
         st->scx0 = (u32)floorf(cx + ((float)st->scx0 - cx) * k);
         st->scx1 = (u32)(ceilf(cx + ((float)st->scx1 + 1.0f - cx) * k) - 1.0f);
     }
+    return moved;
 }
 /* the helpers of "2D layers at 1x" (gsgl_flush_) */
 static void box3(const gs_vertex *q, float *b) {   /* x0, y0, x1, y1 */
@@ -1820,12 +1822,13 @@ static void gsgl_flush_(void) {
         static int once; if (!once++) LOG("gs: draw to frame psm %x not supported\n", st.fpsm);
         return;
     }
+    int narrowed = 0;
     {   /* HUD and pause text keep their shape at wide screens (squeeze_hud). First: the culling, the rows and the
            1x snap below must see where the pieces end up */
         float k = hud_factor(); u32 ty;
         /* not a drawn picture of the screen; a narrower one is an atlas the game composed (the pause menu's lines) */
         if (k < 1.0f && !(st.tme && st.tbw == st.fbw && is_color_psm(st.tpsm) && find_target(st.tbp, st.tbw, st.tpsm, &ty)))
-            squeeze_hud(&st, vb, n, st.fbw * 64, k);
+            narrowed = squeeze_hud(&st, vb, n, st.fbw * 64, k);
     }
     /* bounding box: a batch wholly outside the scissor draws nothing, so it is
      * dropped before its texture is looked up (no decode, no write-back) */
@@ -1848,9 +1851,10 @@ static void gsgl_flush_(void) {
        triangle pairs) with Q = 1; 3D has a perspective Q. A depth-tested sprite is a particle in the
        world, and a texture that is a drawn picture is a full-screen effect: both keep the 3D resolution.
        Edges go to the pixels the console covers and each S x S block takes one texel, so a picture
-       looks as at 1x: no seams between tiles or glyphs. */
+       looks as at 1x: no seams between tiles or glyphs. Not a piece made narrower for a wide picture: at 32:9 a
+       letter has 3 console pixels left and runs into the next one. */
     int snap = 0;
-    if (S > 1 && !g_cfg.scaled_2d && st.tme && st.prim == 2 && !(st.sprite && st.ztst != 1)) {
+    if (S > 1 && !narrowed && !g_cfg.scaled_2d && st.tme && st.prim == 2 && !(st.sprite && st.ztst != 1)) {
         u32 ty;
         if (flat_rects(vb, n) && !(is_color_psm(st.tpsm) && find_target(st.tbp, st.tbw, st.tpsm, &ty))) {
             snap = S;

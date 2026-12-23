@@ -247,6 +247,14 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
   its own middle. The sky layer (depth 1) is wide already and was squeezed twice. A flame shining through the edge of a
   post in front of it is there at 4:3 too.
 
+## Text in wide pictures (2026-12-22)
+
+- layers_2d = native draws flat pieces on whole console pixels. squeeze_hud first makes the HUD and pause text narrower
+  (3/8 at 32:9), which left 3 pixels a letter: letters ran together. A batch it made narrower is now drawn at the 3D
+  resolution instead (gs_gl.c `narrowed`). 4:3 and scale 1 are unchanged. A full-width piece in the same batch (657 of
+  20,000 in mission 1) goes with it, as with layers_2d = scaled.
+- To see it: GS_SHOT_WINDOW=1 with renderer = opengl and a window. The GS_SHOT pictures are 510x224, too coarse.
+
 ## God mode (2026-12-22)
 
 - The character object starts 0x20 into its heap block (the offsets of "Autopilot" minus 0x20): +0x80 health,
