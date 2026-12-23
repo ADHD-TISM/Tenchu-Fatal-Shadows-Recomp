@@ -475,6 +475,7 @@ static DWORD WINAPI audio_thread(void *p) {
     (void)p;
     int primed = 0;
     u32 frac = 0;   /* resampler phase between ring frames, 16.16 */
+    s32 low = 0;    /* the reserve against its target, averaged */
     DWORD tried = GetTickCount(); int failed = 0;   /* writes the output refused in a row */
     for (;;) {
         WaitForSingleObject(wev, 5);
@@ -483,7 +484,7 @@ static DWORD WINAPI audio_thread(void *p) {
         if ((!out || out_other) && GetTickCount() - tried >= (out ? 10000u : 2000u)) {
             int silent = !out;
             if (wave_open()) {
-                primed = 0;
+                primed = 0; low = 0;
                 if (silent) { extern void audio_diag(int); audio_diag(0); rd = wr; }   /* from now on, not what was mixed meanwhile */
             }
             tried = GetTickCount();
@@ -503,15 +504,20 @@ static DWORD WINAPI audio_thread(void *p) {
                 hdr[k].dwBufferLength = MINF * 4;
                 extern volatile int g_menu_open;
                 if (primed && g_frame > 120 && !g_menu_open) { n_spu_underruns++; if (n_spu_underruns <= 60) LOG("spu2: underrun at frame %llu\n", (unsigned long long)g_frame); }
-                primed = 0; frac = 0;
+                primed = 0; frac = 0; low = 0;
             } else {
                 /* With vsync pacing the game runs at the display's 60.00 Hz instead
                  * of 59.94, so it mixes ~48048 frames a second for a 48000 device.
                  * The backlog is held near PRIME + WBUF by playing the ring slightly
-                 * fast or slow (linear interpolation, at most +0.3% / -0.1%: a pitch
+                 * fast or slow (linear interpolation, +0.3% / -0.1% as a rule: a pitch
                  * change far below hearing). Skipping whole frames clicked (Codex). */
                 s32 err = (s32)(queued + avail) - (s32)(PRIME + WBUF);
                 s32 adj = err / 16; if (adj > 200) adj = 200; if (adj < -64) adj = -64;
+                /* on average below the 64 ms it starts with: up to 1% slower. A 60 Hz monitor that misses a refresh costs
+                 * 16.7 ms the game cannot catch up; 0.1% took 8 s or more to win that back, and the misses added up
+                 * (issue 3). The average (~0.3 s): the count jumps by a whole buffer, and notes would waver with it. */
+                low += (err - low) / 16;
+                if (low < -WBUF) { adj += low + WBUF; if (adj < -655) adj = -655; }
                 u32 step = 65536 + adj;
                 u32 r0 = rd, pos = frac, i = 0;
                 /* pos >> 16 + 1 must stay below avail: never read past wr (reading

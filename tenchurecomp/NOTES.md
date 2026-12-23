@@ -247,6 +247,16 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
   its own middle. The sky layer (depth 1) is wide already and was squeezed twice. A flame shining through the edge of a
   post in front of it is there at 4:3 too.
 
+## Sound gaps with OpenGL (2026-12-23, issue 3)
+
+- The player's log (240 Hz, OpenGL): 85 underruns, most with no slow frame near them. OpenGL swapped with interval 4, so
+  a monitor at or just under 240.00 Hz set the game's speed: a missed refresh was never caught up, the 64 ms reserve
+  refilled at ~2 ms/s, and the misses added up. Now interval 1 as on Vulkan; pace()'s timer catches up.
+- At 60 Hz the swap is still the limit, so the resampler plays up to 1% slower while the averaged reserve is under 64 ms
+  (never in a clean run: 0.07% at most).
+- Simulated monitor, 110 s, gaps before -> after: 239.76 Hz with a miss a second 7 -> 0; 59.94 Hz with a miss every 4 s
+  7 -> 1, every 8 s (90 s run) 1 -> 0. A 60 Hz monitor that misses one every second still runs dry (59 fps).
+
 ## Text in wide pictures (2026-12-22)
 
 - layers_2d = native draws flat pieces on whole console pixels. squeeze_hud first makes the HUD and pause text narrower

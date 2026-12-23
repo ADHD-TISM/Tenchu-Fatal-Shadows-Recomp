@@ -2692,16 +2692,14 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
  * PS2's 59.94 Hz while a 60 Hz monitor scans out at 60.00: the two drift, and
  * every ~16 s a frame is shown twice or skipped, plus uneven frame timing.
  * If the window's monitor runs at 60 Hz (or 120/180/240 Hz), swap with
- * interval refresh/60 and let SwapBuffers pace the game (pace() in kernel.c
+ * interval 1 and let SwapBuffers pace the game (pace() in kernel.c
  * then does not sleep). Other refresh rates, a hidden window, turbo or
  * NO_VSYNC=1 keep the timer pacing with vsync off. Checked again every 120
  * presents, so moving the window to another monitor switches mode.
- * With G-Sync the driver may hold a 240 Hz monitor to ~224 pictures a second:
- * four a frame then gave 56 fps and constant sound gaps (issue 3). Three checks
- * in a row under 58.5 fps (56, 57 and 58 are the driver's limits at 240, 180
- * and 120 Hz): one picture a frame, and pace()'s timer keeps the rate. Two are
- * enough under 50 fps: a window moved from a 120 Hz to a 240 Hz monitor on another
- * graphics card still got only 120 a second, so 30 fps. One is not: a load can do it. */
+ * One picture a frame, also at 120/180/240 Hz: with 2, 3 or 4 the monitor sets the
+ * game's speed, a missed refresh is never caught up, and the misses add up until the
+ * sound runs dry (issue 3, OpenGL; G-Sync's limit of ~224 of 240 pictures a second
+ * did it all the time). With one, the timer catches up. */
 static int display_hz(void) {
     HMONITOR m = MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFOEXA mi; mi.cbSize = sizeof mi;
@@ -2716,21 +2714,7 @@ static void choose_vsync(void) {
     int no_vsync = env_off || !g_cfg.vsync;   /* g_cfg.vsync: the in-game menu may change it */
     int want = 0, hz = shown ? display_hz() : 0;
     if (shown && !g_turbo && !no_vsync && (swap_interval_fn || g_vkdev))
-        for (int k = 1; k <= 4; k++) if (hz >= 59 * k && hz <= 61 * k) { want = k; break; }
-    if (g_vkdev && want > 1) want = 1;   /* Vulkan: one present a frame. Two filled the queue and came unevenly in fullscreen
-        (GTX 1080, 120 Hz: ~300 of 740 frames over 20 ms apart, against 1 to 36 with one); the checks below are OpenGL's */
-    {
-        extern volatile int g_menu_visible;
-        static int slow, once, last_hz, last_n; static LARGE_INTEGER last; LARGE_INTEGER t, f;
-        QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
-        int n = frames_since_check - last_n;
-        double fps = n * (double)f.QuadPart / (double)(t.QuadPart - last.QuadPart);
-        if (hz != last_hz) once = 0;
-        slow = hz == last_hz && want > 1 && want == vsync_interval && !g_menu_visible && n >= 120 && fps < 58.5 ? slow + (fps < 50 ? 2 : 1) : 0;
-        if (slow >= 3) { once = 1; LOG("gs: %.1f fps with %d pictures a frame: one from now on\n", fps, want); }
-        last = t; last_hz = hz; last_n = frames_since_check;
-        if (once && want > 1) want = 1;
-    }
+        for (int k = 1; k <= 4; k++) if (hz >= 59 * k && hz <= 61 * k) want = 1;
     if (want != vsync_interval) {
         if (vkmode || g_vkdev) gsvk_set_vsync(want > 0); else swap_interval_fn(want);
         vsync_interval = want;
