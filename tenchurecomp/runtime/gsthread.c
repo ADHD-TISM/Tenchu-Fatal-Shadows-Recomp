@@ -63,6 +63,7 @@ void gs_present_from(const u64 *priv);
 void gsgl_bind_context(void);
 void gsgl_unbind_context(void);
 void gsgl_flush(void);
+void gsgl_flush_idle(void);
 void prof_here(int stage);
 
 static inline u64 ld(volatile u64 *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
@@ -137,7 +138,7 @@ static int ring_next(ring_t *r, cmd_t *c, const u8 **data, u32 *size, int gs_sta
             __atomic_store_n(&r->consumer_sleeping, 1, __ATOMIC_SEQ_CST);
             if (__atomic_load_n(&r->head, __ATOMIC_SEQ_CST) == tail) {
                 LARGE_INTEGER f0; if (g_ft_on && gs_stage) QueryPerformanceCounter(&f0);
-                if (gs_stage) gsgl_flush();
+                if (gs_stage) gsgl_flush_idle();
                 LARGE_INTEGER i0, i1; QueryPerformanceCounter(&i0);
                 if (g_ft_on && gs_stage) g_ft_kind[4] += (u64)(i0.QuadPart - f0.QuadPart);
                 WaitForSingleObject(r->ev_work, 5);

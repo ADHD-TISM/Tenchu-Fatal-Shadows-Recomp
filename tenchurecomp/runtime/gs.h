@@ -61,8 +61,9 @@ typedef struct {            /* everything a batch shares; memcmp'd to merge */
 
 /* gs_gl.c */
 int  gsgl_init(int show_window, int scale);
-void gsgl_draw(const gs_draw_state *st, const gs_vertex *v, u32 n, int same);   /* n vertices, prim from st; same: st is what the previous call passed */
+void gsgl_draw(const gs_draw_state *st, const gs_vertex *v, u32 n, int same, int run);   /* n vertices, prim from st; same: st is what the previous call passed; run: strip_run | strip_bit (gs.c), 0 = not a strip */
 void gsgl_flush(void);
+void gsgl_flush_idle(void);   /* the queue is empty: draw what is there, unless its last strip may go on */
 int  gsgl_snaps_2d(void);   /* scale above 1 and 2D layers at 1x */
 /* local memory was written by the host (or a local->local copy): blocks [b0, b1] */
 void gsgl_vram_written(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 w, u32 h);

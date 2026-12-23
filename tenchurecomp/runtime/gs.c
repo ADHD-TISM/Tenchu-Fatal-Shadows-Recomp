@@ -395,6 +395,8 @@ static void trxdir_write(u32 dir) {
 typedef struct { u32 x, y, z; u8 r, g, b, a; float s, t, q; u32 u, v, f; } qvert;
 static qvert vq[3];
 static int nvq;
+static int strip_run;   /* triangle strip: 1st, 2nd, 3rd or later triangle since PRIM */
+static int strip_bit, strip_new;   /* 0 or 4: differs between a strip and the one drawn before it */
 
 static u32 cur_prim(void) { return F(R[PRIM], 0, 3); }
 static u32 attrs(void) { return (R[PRMODECONT] & 1) ? (u32)R[PRIM] : (u32)R[PRMODE]; }
@@ -536,18 +538,18 @@ static void draw_prim(int type) {
         gs_vertex p; to_vertex(&p, &vq[0], &vq[0], a, st);
         for (int k = 0; k < 6; k++) v[k] = p;
         v[1].x += 1; v[2].y += 1; v[3].x += 1; v[4].x += 1; v[4].y += 1; v[5].y += 1;
-        gsgl_draw(st, v, 6, same);
+        gsgl_draw(st, v, 6, same, 0);
         break; }
     case 1: case 2: {
         const gs_draw_state *st = get_state(1, a, &same);
         to_vertex(&v[0], &vq[0], iip ? &vq[0] : &vq[1], a, st);
         to_vertex(&v[1], &vq[1], &vq[1], a, st);
-        gsgl_draw(st, v, 2, same);
+        gsgl_draw(st, v, 2, same, 0);
         break; }
     case 3: case 4: case 5: {
         const gs_draw_state *st = get_state(2, a, &same);
         for (int k = 0; k < 3; k++) to_vertex(&v[k], &vq[k], iip ? &vq[k] : &vq[2], a, st);
-        gsgl_draw(st, v, 3, same);
+        gsgl_draw(st, v, 3, same, type == 4 ? strip_run | strip_bit : 0);
         break; }
     case 6: {   /* sprite: corners from two vertices, colour/Z/fog from the second */
         const gs_draw_state *st = get_state(0, a, &same);
@@ -562,7 +564,7 @@ static void draw_prim(int type) {
         tr.x = p1.x; tr.s = p1.s;
         bl.y = p1.y; bl.t = p1.t;
         v[0] = p0; v[1] = tr; v[2] = bl; v[3] = tr; v[4] = p1; v[5] = bl;
-        gsgl_draw(st, v, 6, same);
+        gsgl_draw(st, v, 6, same, 0);
         break; }
     default:
         break;
@@ -581,6 +583,8 @@ static void vertex_kick(u32 x, u32 y, u32 z, u32 f, int kick) {
     int type = cur_prim();
     static const int need[8] = { 1, 2, 2, 3, 3, 3, 2, 1 };
     if (nvq < need[type]) return;
+    if (strip_run < 3) strip_run++;   /* a triangle that is not drawn (no kick) counts: the strip goes on */
+    if (kick && type == 4 && strip_new) { strip_bit ^= 4; strip_new = 0; }
     if (kick && type != 7) draw_prim(type);
     switch (type) {
     case 2: vq[0] = vq[1]; nvq = 1; break;                  /* line strip */
@@ -596,7 +600,7 @@ static void gs_write_reg(u32 r, u64 v) {
     r &= 0x7f;
     if (r != RGBAQ && r != ST && r != UV && r != XYZF2 && r != XYZF3 && r != XYZ2 && r != XYZ3 && r != FOG) st_gen++;
     switch (r) {
-    case PRIM: R[PRIM] = v; nvq = 0; return;
+    case PRIM: R[PRIM] = v; nvq = 0; strip_run = 0; strip_new = 1; return;
     case XYZF2: case XYZF3:
         vertex_kick(F(v, 0, 16), F(v, 16, 16), F(v, 32, 24), F(v, 56, 8), r == XYZF2); return;
     case XYZ2: case XYZ3:

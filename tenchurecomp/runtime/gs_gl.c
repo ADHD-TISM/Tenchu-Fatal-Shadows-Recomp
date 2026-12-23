@@ -1022,6 +1022,8 @@ decode:;
 #define MAXV 65536
 static gs_vertex vb[MAXV];
 static u32 nv;
+static u8 vrun[MAXV / 3 + 1];   /* per triangle: gsgl_draw's run */
+static int run_next;            /* the run of the draw that causes this flush */
 static gs_draw_state cur;
 static int have;
 static dtex fb_tex; static int fb_w, fb_h;   /* copy of a target that is drawn and sampled at once */
@@ -1071,11 +1073,12 @@ static GLint vbo_put_(const gs_vertex *v, u32 n) {
     return first;
 }
 
-void gsgl_draw(const gs_draw_state *st, const gs_vertex *v, u32 n, int same) {
+void gsgl_draw(const gs_draw_state *st, const gs_vertex *v, u32 n, int same, int run) {
     /* same: cur already holds st (only gsgl_draw sets cur, from the state passed) */
-    if (have && (nv + n > MAXV || (!same && memcmp(st, &cur, sizeof cur)))) gsgl_flush();
+    if (have && (nv + n > MAXV || (!same && memcmp(st, &cur, sizeof cur)))) { run_next = run; gsgl_flush(); run_next = 0; }
     if (!have) { cur = *st; have = 1; }
     memcpy(vb + nv, v, n * sizeof *v);
+    vrun[nv / 3] = (u8)run; if (n == 6) vrun[nv / 3 + 1] = 0;
     nv += n;
 }
 
@@ -1597,11 +1600,13 @@ static float hud_factor(void) {
     int an, ad; ws_aspect(mode, &an, &ad);
     return (4.0f * ad) / (3.0f * an);
 }
+/* how a batch is cut must not hang on timing: scene_sprites asks what follows the last pair */
+void gsgl_flush_idle(void) { if (!(have && cur.prim == 2 && nv && (vrun[nv / 3 - 1] & 3) == 2)) gsgl_flush(); }
 /* Flames, glows and the other sprites in the 3D scene: flat squares too, but depth tested behind the HUD's depth
  * (0x00ffxxxx). The game puts their middle in the right place and sizes them for 4:3: each keeps its middle and
  * gets narrower. As HUD, a flame alone in its batch was pulled off its candle towards the middle of the screen.
  * Depth 1 is the sky, already drawn for the wide view. By look, not by proof: a strip of four corners with one
- * depth (6 vertices here). 1 = a scene batch, not HUD. */
+ * depth (6 vertices here, vrun 1 and 2). v is vb. 1 = a scene batch, not HUD. */
 static int scene_sprites(const gs_draw_state *st, gs_vertex *v, u32 n, float k) {
     const float hud_z = 0x00ff0000 / 4294967296.0f, sky_z = 1.5f / 4294967296.0f;
     int scene = 0;
@@ -1610,7 +1615,10 @@ static int scene_sprites(const gs_draw_state *st, gs_vertex *v, u32 n, float k) 
         gs_vertex *q = v + i; int quad = i + 6 <= n && q[0].z > sky_z && q[0].z < hud_z;
         if (q[0].z < hud_z) scene = 1;
         for (int j = 1; quad && j < 6; j++) if (q[j].z != q[0].z) quad = 0;
-        if (!quad || q[3].x != q[1].x || q[3].y != q[1].y || q[4].x != q[2].x || q[4].y != q[2].y) { i += 3; continue; }
+        if (quad && (q[3].x != q[1].x || q[3].y != q[1].y || q[4].x != q[2].x || q[4].y != q[2].y)) quad = 0;   /* XYOFFSET moved inside it */
+        /* a whole strip of four corners, not a part of a longer ribbon */
+        u32 t = i / 3;
+        if (!quad || (vrun[t] & 3) != 1 || vrun[t + 1] != vrun[t] + 1 || (i + 9 <= n ? vrun[t + 2] : run_next) == vrun[t] + 2) { i += 3; continue; }
         float cx = 0.25f * (q[0].x + q[1].x + q[2].x + q[5].x);
         for (int j = 0; j < 6; j++) q[j].x = cx + (q[j].x - cx) * k;
         i += 6;
