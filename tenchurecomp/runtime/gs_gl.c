@@ -1597,8 +1597,29 @@ static float hud_factor(void) {
     int an, ad; ws_aspect(mode, &an, &ad);
     return (4.0f * ad) / (3.0f * an);
 }
+/* Flames, glows and the other sprites in the 3D scene: flat squares too, but depth tested behind the HUD's depth
+ * (0x00ffxxxx). The game puts their middle in the right place and sizes them for 4:3: each keeps its middle and
+ * gets narrower. As HUD, a flame alone in its batch was pulled off its candle towards the middle of the screen.
+ * Depth 1 is the sky, already drawn for the wide view. By look, not by proof: a strip of four corners with one
+ * depth (6 vertices here). 1 = a scene batch, not HUD. */
+static int scene_sprites(const gs_draw_state *st, gs_vertex *v, u32 n, float k) {
+    const float hud_z = 0x00ff0000 / 4294967296.0f, sky_z = 1.5f / 4294967296.0f;
+    int scene = 0;
+    if (st->prim != 2 || !st->tme || !st->fst || st->ztst == 1) return 0;
+    for (u32 i = 0; i + 3 <= n; ) {
+        gs_vertex *q = v + i; int quad = i + 6 <= n && q[0].z > sky_z && q[0].z < hud_z;
+        if (q[0].z < hud_z) scene = 1;
+        for (int j = 1; quad && j < 6; j++) if (q[j].z != q[0].z) quad = 0;
+        if (!quad || q[3].x != q[1].x || q[3].y != q[1].y || q[4].x != q[2].x || q[4].y != q[2].y) { i += 3; continue; }
+        float cx = 0.25f * (q[0].x + q[1].x + q[2].x + q[5].x);
+        for (int j = 0; j < 6; j++) q[j].x = cx + (q[j].x - cx) * k;
+        i += 6;
+    }
+    return scene;
+}
 static void squeeze_hud(gs_draw_state *st, gs_vertex *v, u32 n, u32 width, float k) {
     if ((st->prim != 1 && st->prim != 2) || width != (shown_w + 63) / 64 * 64) return;   /* Tenchu shows 510 of its 512 */
+    if (scene_sprites(st, v, n, k)) return;
     /* perspective: a 3D batch. Without a texture and without a depth test q is left over */
     if (st->tme || st->ztst != 1) for (u32 i = 0; i < n; i++) if (v[i].q != 1.0f) return;
     if (st->ztst != 1) for (u32 i = 1; i < n; i++) if (v[i].z != v[0].z) return;   /* many depths: particles in the scene */

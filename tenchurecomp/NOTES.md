@@ -240,6 +240,13 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
   bytes, +0x144 the asset). They are loaded by toSPR DMA in interleave mode (CHCR 0x109, 0x134e00), which hw.c did not
   do: nothing was moved, the save wrote leftovers over the strands, and grey striped sheets crossed the courtyard.
 
+- **Flames in wide pictures (2026-12-22)**: the effect sprites (writer 0x14b650; flames, glows, fireflies) read only the
+  y aspect 0x4fd8d8, so ws_sync does not narrow them; and squeeze_hud took one alone in its batch (flat, one depth) for
+  HUD and pulled it off its candle. gs_gl.c scene_sprites goes by look: UV texture, depth tested and behind
+  0x00ff0000, a four-corner strip with one depth = a scene sprite, narrowed about
+  its own middle. The sky layer (depth 1) is wide already and was squeezed twice. A flame shining through the edge of a
+  post in front of it is there at 4:3 too.
+
 ## RecompLauncher (2026-12-13)
 
 - `launcher/` is WRC's generic PS2 launcher (ps2launcher.py, mkmanifest.py, mkrelease.py,
