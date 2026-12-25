@@ -66,6 +66,8 @@ void ipu_fifo_read(u8 *qw);
 void ipu_dma_start(int ch);
 void ipu_poll(void);
 void ipu_stats(void);
+int  mpeg_picture(void);    /* ipu.c: libmpeg functions run natively; 0 = let the game's code do it */
+int  mpeg_csc(void);
 
 /* main.c */
 ee_fn ee_lookup(u32 addr);

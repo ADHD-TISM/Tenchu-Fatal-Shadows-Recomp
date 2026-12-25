@@ -122,18 +122,22 @@ static void unpack_element(vif_t *v) {
  * only for add mode 2, whose ROW it must keep. Any bytes of an element cut by
  * the end of the transfer go to ebuf for data_word. */
 #define AIV static inline __attribute__((always_inline))
-AIV void bulk_loop(vif_t *v, const u8 *src, u32 ne, const int vn, const int vl) {
+AIV u32 bulk_loop(vif_t *v, const u8 *src, const u32 bytes, const int vn, const int vl) {
     u8 *const mem = v->mem;
     const u32 qm = v->qmask, wl = v->wl, cl = v->cl, mode = v->mode, usn = v->usn, msk = v->msk, mask = v->mask;
     const int scan = v->scan, plain = !msk && !mode && !scan;
     const u32 eb = vl == 3 ? 2 : (vn + 1) * (vl == 0 ? 4 : vl == 1 ? 2 : 1);
-    u32 addr = v->addr, cycle = v->cycle, row[4], col[4];
-    memcpy(row, v->row, 16); memcpy(col, v->col, 16);
-    if (scan && mode != 2) {          /* nothing to write or keep: only the position moves */
-        for (u32 e = 0; e < ne; e++) { addr++; if (++cycle >= wl) { cycle = 0; addr += cl - wl; } }
-        v->addr = addr; v->cycle = cycle;
-        return;
+    const u32 ne = bytes / eb, left = bytes - ne * eb;
+    u32 addr = v->addr, cycle = v->cycle;
+    if ((scan && mode != 2) || (plain && vn == 3 && vl == 0 && cl == wl && (addr & qm) + ne <= qm + 1)) {
+        /* the scan has nothing to write or keep: only the position moves. V4-32 without gaps is one copy */
+        if (!scan) memcpy(mem + ((addr & qm) << 4), src, ne * 16);
+        u32 n = cycle + ne, q = wl == 1 ? n : n / wl;
+        v->addr = addr + ne + q * (cl - wl); v->cycle = n - q * wl;
+        return left;
     }
+    u32 row[4], col[4];
+    if (!plain) { memcpy(row, v->row, 16); memcpy(col, v->col, 16); }
     for (u32 e = 0; e < ne; e++, src += eb) {
         u32 *dst = (u32 *)(mem + ((addr & qm) << 4)), out[4];
         if (vl == 3) {                                  /* V4-5: RGBA 5551 */
@@ -174,30 +178,50 @@ AIV void bulk_loop(vif_t *v, const u8 *src, u32 ne, const int vn, const int vl) 
     }
     v->addr = addr; v->cycle = cycle;
     if (mode == 2) memcpy(v->row, row, 16);
+    return left;
 }
 
 static u32 unpack_bulk(vif_t *v, const u8 *src, u32 avail) {
     u32 take = avail < v->remain ? avail : v->remain;
-    u32 bytes = take * 4, eb = v->elem_bytes, ne = bytes / eb;
+    u32 bytes = take * 4, left;
     switch (v->vl == 3 ? 15 : v->vn * 4 + v->vl) {
-    case 0: bulk_loop(v, src, ne, 0, 0); break;
-    case 1: bulk_loop(v, src, ne, 0, 1); break;
-    case 2: bulk_loop(v, src, ne, 0, 2); break;
-    case 4: bulk_loop(v, src, ne, 1, 0); break;
-    case 5: bulk_loop(v, src, ne, 1, 1); break;
-    case 6: bulk_loop(v, src, ne, 1, 2); break;
-    case 8: bulk_loop(v, src, ne, 2, 0); break;
-    case 9: bulk_loop(v, src, ne, 2, 1); break;
-    case 10: bulk_loop(v, src, ne, 2, 2); break;
-    case 12: bulk_loop(v, src, ne, 3, 0); break;
-    case 13: bulk_loop(v, src, ne, 3, 1); break;
-    case 14: bulk_loop(v, src, ne, 3, 2); break;
-    default: bulk_loop(v, src, ne, 3, 3); break;
+    case 0: left = bulk_loop(v, src, bytes, 0, 0); break;
+    case 1: left = bulk_loop(v, src, bytes, 0, 1); break;
+    case 2: left = bulk_loop(v, src, bytes, 0, 2); break;
+    case 4: left = bulk_loop(v, src, bytes, 1, 0); break;
+    case 5: left = bulk_loop(v, src, bytes, 1, 1); break;
+    case 6: left = bulk_loop(v, src, bytes, 1, 2); break;
+    case 8: left = bulk_loop(v, src, bytes, 2, 0); break;
+    case 9: left = bulk_loop(v, src, bytes, 2, 1); break;
+    case 10: left = bulk_loop(v, src, bytes, 2, 2); break;
+    case 12: left = bulk_loop(v, src, bytes, 3, 0); break;
+    case 13: left = bulk_loop(v, src, bytes, 3, 1); break;
+    case 14: left = bulk_loop(v, src, bytes, 3, 2); break;
+    default: left = bulk_loop(v, src, bytes, 3, 3); break;
     }
     v->remain -= take;
-    u32 left = bytes - ne * eb;
-    if (v->remain && left) { memcpy(v->ebuf, src + ne * eb, left); v->nebuf = left; }
+    if (v->remain && left) { memcpy(v->ebuf, src + bytes - left, left); v->nebuf = left; }
     else v->nebuf = 0;    /* padding bytes of the last word dropped */
+    return take;
+}
+
+/* DIRECT and MPG data straight from the transfer, as many whole quadwords / words as there are: data_word takes a
+ * word at a time, and each quadword of a texture was a command of its own to the GS stage. */
+static u32 direct_bulk(vif_t *v, const u8 *src, u32 avail) {
+    u32 qw = (avail < v->remain ? avail : v->remain) / 4;
+    if (qw && !v->scan) gif_transfer(src, qw, 2);
+    v->remain -= qw * 4;
+    return qw * 4;
+}
+static u32 mpg_bulk(vif_t *v, const u8 *src, u32 avail) {
+    u32 take = avail < v->remain ? avail : v->remain, at = v->mpg_addr & v->cmask, room = (v->cmask + 1 - at) / 4;
+    if (take > room) take = room;
+    if (!v->scan && memcmp(v->code + at, src, take * 4)) {
+        extern u32 vu0_code_gen, vu1_code_gen;
+        memcpy(v->code + at, src, take * 4);
+        if (v->code == vu1_code) vu1_code_gen++; else vu0_code_gen++;
+    }
+    v->mpg_addr += take * 4; v->remain -= take;
     return take;
 }
 
@@ -377,14 +401,21 @@ static u32 vif_feed(vif_t *v, const u8 *p, u32 nqw) {
     u32 n = nqw * 4;
     for (u32 i = 0; i < n; ) {
         if (v->scan) scan_wptr = p + 4 * i;
-        if (v->remain && v->cmd >= 0x60 && !v->nebuf && v->wl <= v->cl) {   /* UNPACK data: in bulk */
-            i += unpack_bulk(v, p + 4 * i, n - i);
+        u32 took = 0;                    /* data in bulk; what it leaves goes word by word */
+        if (v->remain) {
+            if (v->cmd >= 0x60) { if (!v->nebuf && v->wl <= v->cl) took = unpack_bulk(v, p + 4 * i, n - i); }
+            else if (v->cmd == 0x4a) took = mpg_bulk(v, p + 4 * i, n - i);
+            else if (v->cmd >= 0x50 && !v->nbuf) took = direct_bulk(v, p + 4 * i, n - i);
+        }
+        if (took) {
+            i += took;
             if (!v->remain) cmd_done(v);
             if (v->stalled) { u32 last = i - 1; keep_rest(v, p + 16 * (last / 4), last & 3); return last / 4 + 1; }
             continue;
         }
         u32 w; memcpy(&w, p + 4 * i, 4);
-        vif_word(v, w, i & 3);
+        if (!w && !v->remain && !g_log_vif) { v->code_w = v->cmd = v->nbuf = v->align = v->irq = 0; }     /* NOP */
+        else vif_word(v, w, i & 3);
         if (v->stalled) { keep_rest(v, p + 16 * (i / 4), i & 3); return i / 4 + 1; }
         if (v->stop_word >= 0 && (int)i == v->stop_word) { keep_rest(v, p + 16 * (i / 4), i & 3); return i / 4 + 1; }   /* worker: a PATH3 packet goes here */
         i++;

@@ -233,7 +233,7 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
     setup (fn 12f5c0) also runs behind the title and menus, so it is no sign. Shape changes
     are logged ("ws: picture ...").
   - Not checked: in-engine cutscenes, 32:9, the shape switch in a real window.
-- recomp_ee.py: WRC's HOOKS removed (none was a Tenchu function start). Two hooks now: the camera's update, 0x001f02f0, and the character's turn, 0x0017ded0.
+- recomp_ee.py: WRC's HOOKS removed (none was a Tenchu function start). The hooks in use are listed at HOOKS.
 
 - **Hanging strands (2026-12-22)**: 43 strands in mission 1 (gate posts, courtyard) are simulated on the EE in two
   scratchpad buffers (setup 0x131410, update 0x1318a0 or 0x130bf0, VIF1 list 0x1310d0; object +0x140 strands of 0x300
@@ -440,6 +440,26 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
 - Measured (7800X3D, OpenGL 1x, no limit): intro 5.9 -> 4.1 ms a frame; level 1 on 2 cores 7.2 -> 5.0 s for 800 frames.
 - Checked: old and new code give the same bytes and registers on random data; 190 game frames identical to v0.1.8.
 - Next costs: `kernel.c` `pick()` and the yield syscall (19% of the intro's EE thread), `vif.c` (24% of the VU stage).
+
+## Native movie decoder (2026-12-24)
+
+- Sony's libmpeg drove the IPU a few bits at a time (22 M commands in the first 3500 frames) and did motion compensation
+  in MMI code. Two of its functions now run natively in `ipu.c`, by HOOKS: 0x105c98 (`mpeg_picture`: the slices of one
+  picture) and 0x10b928 (`mpeg_csc`: its colours). Headers, picture order, buffers, threads, demux and sound are the game's.
+- The disc has 79 movies: all MPEG-2, 640x480 (one 640x512), progressive frame pictures with frame prediction and frame
+  DCT. Only OPE.BIN has P and B pictures. Anything else goes to the library (exit log: "movie: n pictures by ...").
+- The library averages the second direction of a B picture with a rounding slip (fn 0x108280, rows 2 to 16). Kept, so
+  the pictures are the same bytes as the library's.
+- `MPEG_NATIVE=0` turns it off, to compare.
+- Damaged data: decoding goes on at the next slice, also after bad coefficients (the library gives that picture up).
+- The game's water starts from the moment the movie ends: a skip press 2 frames later changes the water in the library
+  build too. So pictures after a movie are compared between builds with the same movie code, not against older builds.
+
+## Faster VIF unpacking (2026-12-24)
+
+- `vif.c`: UNPACK loops with the element size fixed per format, the scan's position in closed form, DIRECT and MPG data
+  passed on as blocks (it was one queued command per 16 bytes). Output is the same bytes: 1500 random streams, and a
+  recorded feed of mission 1 (60 frames), old against new. NOPs take the short way unless `--log-vif` is on.
 
 ## All VU programs compiled (2026-12-24)
 - The game has 4 VU1 programs (SLUS_211.29 file offsets in tools/mkvustates.py) and uploads them over each

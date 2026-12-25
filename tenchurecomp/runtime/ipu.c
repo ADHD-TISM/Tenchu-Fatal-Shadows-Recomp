@@ -256,8 +256,10 @@ static void out_drain(void) {
 }
 
 /* ---- fiber plumbing ----------------------------------------------------- */
+static void mpeg_wait(void);
 static void yield(void) {
-    SwitchToFiber(ipu_caller);
+    if (!in_fiber) mpeg_wait();      /* the native movie decoder runs on the game's own thread */
+    else SwitchToFiber(ipu_caller);
 }
 
 static void need_bits(int n) {
@@ -381,7 +383,9 @@ static int read_block(s32 *blk, int intra, int cc, int qs) {
         int run, level, neg;
         if ((u16)e == V_EOB) break;
         if ((u16)e == V_ESC) {
-            run = bits(6);
+            run = peek(6);
+            if (i + run > 63) { error("run past block end"); return 0; }     /* not consumed: these bits may be the next start code */
+            skip(6);
             if (MP1) {
                 level = sbits(8);
                 if (level == -128) level = (s32)bits(8) - 256;
@@ -457,7 +461,7 @@ static void dc_reset(void) { ipu.dc_pred[0] = ipu.dc_pred[1] = ipu.dc_pred[2] = 
 /* ---- colour space conversion -------------------------------------------- */
 static u8 clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 
-static void csc_mb(const u8 *y, const u8 *cb, const u8 *cr, int rgb16, int dither) {
+static void csc_mb(const u8 *y, const u8 *cb, const u8 *cr, int rgb16, int dither, u8 *out) {   /* 1024 or 512 bytes */
     static const int dith[4][4] = { {-4,0,-3,1}, {2,-2,3,-1}, {-3,1,-4,0}, {3,-1,2,-2} };
     u32 rgba[256];
     const __m128i zero = _mm_setzero_si128(), k128 = _mm_set1_epi16(128);
@@ -494,13 +498,13 @@ static void csc_mb(const u8 *y, const u8 *cb, const u8 *cr, int rgb16, int dithe
             _mm_storeu_si128((__m128i *)(rgba + py * 16 + h * 8 + 4), _mm_unpackhi_epi16(rg, ba));
         }
     }
-    if (!rgb16) { out_bytes((const u8 *)rgba, 1024); return; }
+    if (!rgb16) { memcpy(out, rgba, 1024); return; }
     u16 o[256];
     for (int k = 0; k < 256; k++) {
         u32 c = rgba[k];
         o[k] = (u16)(((c >> 3) & 0x1f) | (((c >> 11) & 0x1f) << 5) | (((c >> 19) & 0x1f) << 10) | ((c >> 31) << 15));
     }
-    out_bytes((const u8 *)o, 512);
+    memcpy(out, o, 512);
 }
 
 static void raw16_to_raw8(const s16 *mb, u8 *y, u8 *cb, u8 *cr) {
@@ -575,10 +579,10 @@ static void cmd_idec(u32 c) {
         if (!len) { error("idec mb type"); return; }
         int field = dtd ? bits(1) : 0;
         if (mbt & MB_QUANT) qsc = bits(5);
-        s16 mb[384]; u8 y[256], cb[64], cr[64];
+        s16 mb[384]; u8 y[256], cb[64], cr[64], px[1024];
         if (!decode_mb(mb, 1, 0x3f, field, qscale(qsc))) return;
         raw16_to_raw8(mb, y, cb, cr);
-        csc_mb(y, cb, cr, ofm, dte);
+        csc_mb(y, cb, cr, ofm, dte, px); out_bytes(px, ofm ? 512 : 1024);
     }
     set_scd();
 }
@@ -612,10 +616,10 @@ static void cmd_csc(u32 c) {
     int n = c & 0x7ff, dte = (c >> 26) & 1, ofm = (c >> 27) & 1;
     static u8 pic[2048 * 384];
     for (int m = 0; m < n; m++) {
-        u8 raw[384];
+        u8 raw[384], px[1024];
         byte_run(raw, 384);
         memcpy(pic + m * 384, raw, 384);
-        csc_mb(raw, raw + 256, raw + 320, ofm, dte);
+        csc_mb(raw, raw + 256, raw + 320, ofm, dte, px); out_bytes(px, ofm ? 512 : 1024);
     }
     dump_csc_picture(pic, n);
 }
@@ -794,7 +798,212 @@ void ipu_dma_start(int ch) {
 
 void ipu_poll(void) { run(); }
 
+/* ---- native movie decoder -------------------------------------------------
+ * The game plays its movies with Sony's libmpeg. Two of its functions run here instead of in the recompiled
+ * code (tools/recomp_ee.py HOOKS, main.c ee_hook):
+ *   fn 105c98 (ctx): all slices of one picture. The library drives the IPU a few bits at a time and does the
+ *                    motion compensation in MMI code; mpeg_picture() reads the same bits from the same FIFO.
+ *   fn 10b928 (ctx, frame): colour conversion of a finished picture (IPU CSC, in and out by DMA).
+ * Headers, picture order, buffers and threads stay with the game. Only what the disc's 79 movies use is done here:
+ * MPEG-2 frame pictures with frame prediction and frame DCT; anything else returns 0 and the library does it.
+ * MPEG_NATIVE=0 turns it off. A picture is stored as macroblocks (Y 16x16, Cb 8x8, Cr 8x8), column by column. */
+typedef struct { const u8 *base; int mbw, mbh; } mframe;
+enum { MC_MB = 384, MPEG_NODATA = 0x0010a8b8, MPEG_RESET = 0x0010ee28 };
+static int mpeg_abort;             /* the game stopped the movie while we waited for data */
+static u32 mpeg_ctx;
+u64 g_mpeg_native, g_mpeg_library, g_mpeg_bad;   /* pictures decoded by each; slices with damaged data */
+
+static int mpeg_on(void) {
+    static int on = -1; if (on < 0) { const char *e = getenv("MPEG_NATIVE"); on = !(e && *e == '0'); }
+    return on;
+}
+/* a libmpeg function with one argument, called as the library calls it */
+static void mpeg_guest(u32 fn, u32 a0) { u64 ra = GD(31); GD(4) = a0; ee_call(fn); GD(31) = ra; }
+
+/* The FIFO is short of data: let the DMA interrupt and the game's "no data" callback bring more, as fn 107008
+ * does. After an abort the FIFO reads as zeros, so the decoder ends by itself. */
+static void mpeg_wait(void) {
+    int before = ipu.in_qw;
+    run();
+    if (ipu.in_qw != before) return;
+    if (!mpeg_abort) {
+        mpeg_guest(MPEG_NODATA, mr32(mpeg_ctx + 2152));
+        CYC(64);                    /* guest time passes: interrupts and thread switches happen here */
+        mpeg_abort = mr32(mpeg_ctx + 2168) != 0;
+    }
+    if (mpeg_abort) { memset(ipu.in, 0, sizeof ipu.in); ipu.in_qw = IN_MAX; }
+}
+
+static int mpeg_frame(u32 f, mframe *m, int mbw, int mbh) {   /* 0 = not a buffer we can use */
+    u32 a = mr32(f) & 0x1fffffff; m->mbw = mr32(f + 12); m->mbh = mr32(f + 16);
+    if (m->mbw < mbw || m->mbh < mbh || m->mbw > 128 || m->mbh > 128 || a + (u64)m->mbw * m->mbh * MC_MB > 0x02000000u) return 0;
+    m->base = ee_ram + a; return 1;
+}
+
+/* w x h bytes at (x, y) of one plane whose macroblock part is n wide and starts at off, rows 32 bytes apart */
+static void mc_fetch(const mframe *f, int off, int n, int x, int y, int w, int h, u8 *o) {
+    int sh = n == 16 ? 4 : 3;
+    for (int j = 0; j < h; j++, y++, o += 32)
+        for (int i = 0; i < w;) {
+            int px = x + i, in = px & (n - 1), k = n - in < w - i ? n - in : w - i;
+            memcpy(o + i, f->base + ((px >> sh) * f->mbh + (y >> sh)) * MC_MB + off + (y & (n - 1)) * n + in, k); i += k;
+        }
+}
+/* half-pel prediction of one plane; avg = second direction of a B macroblock */
+static void mc_plane(const mframe *f, int off, int n, int x, int y, int hx, int hy, u8 *out, int avg) {
+    u8 t[17 * 32]; int W = f->mbw * n - n - hx, H = f->mbh * n - n - hy;
+    x = x < 0 ? 0 : x > W ? W : x; y = y < 0 ? 0 : y > H ? H : y;      /* legal vectors stay inside the picture */
+    mc_fetch(f, off, n, x, y, n + hx, n + hy, t);
+    const __m128i zero = _mm_setzero_si128();
+    for (int j = 0; j < n; j++) {
+        /* the library's own slip (fn 108280): brightness, second direction, half in x and y rounds with 2 in the first row only */
+        const __m128i two = _mm_set1_epi16(avg && n == 16 && j ? 1 : 2);
+        const u8 *a = t + j * 32; __m128i p = _mm_loadu_si128((const void *)a);
+        if (hx && hy) {
+            __m128i b = _mm_loadu_si128((const void *)(a + 1)), c = _mm_loadu_si128((const void *)(a + 32)), d = _mm_loadu_si128((const void *)(a + 33));
+#define S4(u) _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(_mm_add_epi16(_mm_unpack##u##_epi8(p, zero), _mm_unpack##u##_epi8(b, zero)), \
+                             _mm_add_epi16(_mm_unpack##u##_epi8(c, zero), _mm_unpack##u##_epi8(d, zero))), two), 2)
+            p = _mm_packus_epi16(S4(lo), S4(hi));
+#undef S4
+        } else if (hx) p = _mm_avg_epu8(p, _mm_loadu_si128((const void *)(a + 1)));
+        else if (hy)   p = _mm_avg_epu8(p, _mm_loadu_si128((const void *)(a + 32)));
+        u8 r[16], *q = out + j * n;
+        _mm_storeu_si128((void *)r, p);
+        if (avg) for (int i = 0; i < n; i++) q[i] = (u8)((q[i] + r[i] + 1) >> 1); else memcpy(q, r, n);
+    }
+}
+static void mc_predict(const mframe *f, int mbx, int mby, const int *mv, u8 *out, int avg) {
+    int vx = mv[0], vy = mv[1], cx = vx / 2, cy = vy / 2;
+    mc_plane(f, 0, 16, mbx * 16 + (vx >> 1), mby * 16 + (vy >> 1), vx & 1, vy & 1, out, avg);
+    for (int c = 0; c < 2; c++)
+        mc_plane(f, 256 + c * 64, 8, mbx * 8 + (cx >> 1), mby * 8 + (cy >> 1), cx & 1, cy & 1, out + 256 + c * 64, avg);
+}
+
+static int mpeg_vlc(const u32 *lut, int *bad) { int len, v = vlc(lut, &len); if (!len) *bad = 1; return v; }
+static int mpeg_mb_inc(int *bad) {      /* macroblock_address_increment */
+    for (int inc = 0;;) {
+        int v = mpeg_vlc(lut_mbai, bad);
+        if (*bad) return 0;
+        if (v == 0x23) { if ((inc += 33) > 1 << 16) { *bad = 1; return 0; } } else if (v != 0x22) return inc + v;    /* longer than any picture */
+    }
+}
+static void mpeg_vector(int *mv, const int *fcode, int *bad) {
+    for (int t = 0; t < 2; t++) {
+        int r = fcode[t] - 1, c = mpeg_vlc(lut_mc, bad);
+        if (!c) continue;
+        int neg = bits(1), d = ((c - 1) << r) + (r ? (int)bits(r) : 0) + 1, lim = 16 << r;
+        int v = mv[t] + (neg ? -d : d);
+        mv[t] = v < -lim ? v + 2 * lim : v >= lim ? v - 2 * lim : v;
+    }
+}
+
+/* All slices of a picture. 1 = done, 0 = it ended early (the library then drops it). After a bad code decoding goes on
+ * at the next slice, as in the library; so it does after bad coefficients, where the library gives the picture up. */
+static int mpeg_slices(int type, int mbw, int nmb, const mframe *cur, const mframe *ref, const int fcode[2][2]) {
+    u8 *dst = (u8 *)cur->base;
+    for (int mba = 0; mba < nmb;) {
+        /* slice start: the next start code on a byte boundary must be a slice's */
+        skip(-ipu.bp & 7);
+        while (peek(24) != 1) { skip(8); if (mpeg_abort) return 0; }
+        u32 code = peek(32);
+        if (code - 0x101u >= 175) return 0;
+        skip(32);
+        int q = bits(5), bad = 0;
+        if (bits(1)) { skip(8); while (bits(1)) skip(8); }
+        int pmv[2][2] = {{0}}, inc = mpeg_mb_inc(&bad), mbt = 0, at = ((int)(code & 0xff) - 1) * mbw + inc - 1;
+        if (at < nmb) mba = at; else bad = 1;       /* a bad address: go on after the last good one */
+        dc_reset();
+        for (int first = 1; !bad; first = 0) {
+            if (!first) {
+                if (mba >= nmb || peek(23) == 0) break;     /* a start code follows */
+                inc = mpeg_mb_inc(&bad); if (mba + inc > nmb) bad = 1;
+                if (bad) break;
+                for (; inc > 1; inc--, mba++) {             /* skipped macroblocks */
+                    if (type == 1) { bad = 1; break; }
+                    dc_reset();
+                    if (type == 2) { memset(pmv, 0, sizeof pmv); mbt = MB_FWD; }
+                    u8 *o = dst + (mba % mbw * cur->mbh + mba / mbw) * MC_MB; int n = 0;
+                    for (int s = 0; s < 2; s++) if (mbt & (s ? MB_BACK : MB_FWD)) mc_predict(&ref[s], mba % mbw, mba / mbw, pmv[s], o, n++);
+                }
+                if (bad) break;
+            }
+            u8 *o = dst + (mba % mbw * cur->mbh + mba / mbw) * MC_MB; s16 mb[MC_MB];
+            mbt = mpeg_vlc(lut_mbt[type], &bad); if (bad) break;
+            if (mbt & MB_QUANT) q = bits(5);
+            for (int s = 0; s < 2; s++) if (mbt & (s ? MB_BACK : MB_FWD)) mpeg_vector(pmv[s], fcode[s], &bad);
+            if (bad) break;
+            if (mbt & MB_INTRA) {
+                memset(pmv, 0, sizeof pmv);
+                if (!decode_mb(mb, 1, 0x3f, 0, qscale(q))) { bad = 1; break; }
+                for (int k = 0; k < MC_MB; k += 16)
+                    _mm_storeu_si128((void *)(o + k), _mm_packus_epi16(_mm_loadu_si128((void *)(mb + k)), _mm_loadu_si128((void *)(mb + k + 8))));
+            } else {
+                dc_reset();
+                if (type == 2 && !(mbt & MB_FWD)) { pmv[0][0] = pmv[0][1] = 0; mbt |= MB_FWD; }
+                int n = 0;
+                for (int s = 0; s < 2; s++) if (mbt & (s ? MB_BACK : MB_FWD)) mc_predict(&ref[s], mba % mbw, mba / mbw, pmv[s], o, n++);
+                if (mbt & MB_PATTERN) {
+                    int cbp = mpeg_vlc(lut_cbp, &bad);
+                    if (bad || !decode_mb(mb, 0, cbp, 0, qscale(q))) { bad = 1; break; }
+                    const __m128i zero = _mm_setzero_si128();
+                    for (int k = 0; k < MC_MB; k += 16) {
+                        __m128i p = _mm_loadu_si128((void *)(o + k));
+                        _mm_storeu_si128((void *)(o + k), _mm_packus_epi16(
+                            _mm_add_epi16(_mm_unpacklo_epi8(p, zero), _mm_loadu_si128((void *)(mb + k))),
+                            _mm_add_epi16(_mm_unpackhi_epi8(p, zero), _mm_loadu_si128((void *)(mb + k + 8)))));
+                    }
+                }
+            }
+            mba++;
+        }
+        if (bad) g_mpeg_bad++;
+    }
+    return 1;
+}
+
+/* fn 105c98: a0 = the library's context. 0 = not ours, 1 = done and v0 set. */
+int mpeg_picture(void) {
+    u32 c = GW(4); int type = mr32(c + 352), mbw = mr32(c + 316), mbh = mr32(c + 320);
+    mframe cur, ref[2] = {{0}}; int f[2][2];
+    if (!mpeg_on() || ipu.busy || type < 1 || type > 3 || mbw < 1 || mbh < 1
+        || mr32(c + 388) != 3 /* frame picture */ || !mr32(c + 396) /* frame prediction and DCT only */
+        || mr32(c + 400) /* concealment vectors */ || !mr32(c + 2136) /* MPEG-1 */ || !mpeg_frame(mr32(c + 464), &cur, mbw, mbh)) goto library;
+    for (int s = 0; s < 2; s++) for (int t = 0; t < 2; t++) {
+        f[s][t] = mr32(c + 372 + s * 8 + t * 4);
+        if (type > 1 + s && (f[s][t] < 1 || f[s][t] > 9)) goto library;
+    }
+    for (int s = 0; s < type - 1; s++) if (!mpeg_frame(mr32(c + 456 + s * 4), &ref[s], mbw, mbh)) goto library;
+    g_ipu_last_frame = g_frame; g_mpeg_native++;
+    mpeg_ctx = c; mpeg_abort = 0;
+    ipu.ctrl &= ~(3u << 14);        /* ECD, SCD */
+    int ok = mpeg_slices(type, mbw, mbw * mbh, &cur, ref, f);
+    if (mpeg_abort) { mpeg_guest(MPEG_RESET, c); GD(2) = 4; return 1; }     /* as the library leaves it */
+    if (!ok) LOG("movie: broken picture at frame %llu\n", (unsigned long long)g_frame);
+    ipu.ctrl &= ~(3u << 14);
+    /* what the header code expects: the next 32 bits and how many of them are real */
+    u32 top = ipu_read32(0x2030), busy = ipu_read32(0x2034), n = -ipu.bp & 31;
+    mw32(c + 2080, 0); mw32(c + 2084, 0); mw32(c + 2088, 0); mw32(c + 2092, 0); mw32(c + 300, 0);
+    mw32(c + 2120, top); mw32(c + 2124, busy ? n : 32);
+    GD(2) = ok;
+    return 1;
+library:
+    g_mpeg_library++; return 0;
+}
+
+/* fn 10b928: a0 = the library's context, a1 = the frame. The picture goes to the address at a0 + 236 as RGB32. */
+int mpeg_csc(void) {
+    u32 fr = GW(5), out = mr32(GW(4) + 236) & 0x1fffffff; mframe m;
+    if (!mpeg_on() || ipu.busy || !mpeg_frame(fr, &m, 1, 1)) return 0;
+    int n = m.mbw * m.mbh;
+    if (out + (u64)n * 1024 > 0x02000000u) return 0;
+    for (int k = 0; k < n; k++) { const u8 *p = m.base + k * MC_MB; csc_mb(p, p + 256, p + 320, 0, 0, ee_ram + out + k * 1024); }
+    dump_csc_picture(m.base, n);
+    g_ipu_last_frame = g_frame;
+    return 1;
+}
+
 void ipu_stats(void) {
+    LOG("movie: %llu pictures by the native decoder, %llu by the game's library, %llu damaged slices\n", (unsigned long long)g_mpeg_native, (unsigned long long)g_mpeg_library, (unsigned long long)g_mpeg_bad);
     LOG("ipu: cmds bclr %llu idec %llu bdec %llu vdec %llu fdec %llu setiq %llu setvq %llu csc %llu pack %llu setth %llu, busy %d cmd %08x in %d out %d\n",
         ipu.ncmd[0], ipu.ncmd[1], ipu.ncmd[2], ipu.ncmd[3], ipu.ncmd[4], ipu.ncmd[5], ipu.ncmd[6], ipu.ncmd[7],
         ipu.ncmd[8], ipu.ncmd[9], ipu.busy, ipu.cmd, ipu.in_qw, ipu.out_qw);

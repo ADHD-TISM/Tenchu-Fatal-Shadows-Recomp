@@ -329,6 +329,8 @@ int gs_rowcache_get(u32 bitblt, u32 x0, u32 y, u32 out[32]);
 u32 g_cam_runs;   /* runs of the game's camera update (fn 0x001f02f0): pad.c cam_look writes once per run */
 int ee_hook(u32 a) {
     if (a == 0x001f02f0u) { g_cam_runs++; return 0; }
+    if (a == 0x00105c98u) return mpeg_picture();   /* libmpeg: one picture (ipu.c) */
+    if (a == 0x0010b928u) return mpeg_csc();       /* libmpeg: its colours */
     if (a == 0x0017ded0u) { extern void pad_sneak_turn(void); pad_sneak_turn(); return 0; }   /* the character turns */
     if (a == 0x001e7550u || a == 0x001dbbe0u) { extern void pad_god_mode(int); if (g_cfg.god_mode) pad_god_mode(a == 0x001e7550u); return 0; }
     if (a == 0x001609b0u || a == 0x001608a0u) { ws_camera(); return 0; }
