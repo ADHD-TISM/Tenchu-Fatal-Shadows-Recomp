@@ -271,6 +271,13 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
   A normal hit asks for it only when the attacker (+0x1614 of the one hit) is player 1 (0x001d5710): no vibration when a
   guard hits her is the PS2 game's own design (19 scripted hits, 0 requests).
 
+## Clearer menus and movies (2026-12-25)
+
+- `layers_2d = scaled` is the default for new installs (an existing tenchu.ini keeps its value). `native` drew movies and
+  menus with 224 lines; the movies have 480. Checked at 4x, OpenGL: logos, opening movie, title, main menu, tutorial
+  pages, HUD of the swimming lesson: no seams, no shaking from field to field. Not checked: Vulkan, story pages, shop.
+- At 21:9 the tutorial menu has plain red areas at both sides, with either setting (open).
+
 ## Text in wide pictures (2026-12-22)
 
 - layers_2d = native draws flat pieces on whole console pixels. squeeze_hud first makes the HUD and pause text narrower

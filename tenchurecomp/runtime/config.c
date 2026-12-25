@@ -17,7 +17,7 @@ int g_gs_thread_cfg = 1;   /* gsthread.c: 0 = graphics on the EE thread */
         [CFG_RS_UP] = { VK_NUMPAD8 }, [CFG_RS_DOWN] = { VK_NUMPAD2 }, [CFG_RS_LEFT] = { VK_NUMPAD4 }, [CFG_RS_RIGHT] = { VK_NUMPAD6 }, \
     }
 bmx2_cfg g_cfg = {
-    .scale = 0, .window_w = 0, .window_h = 0, .fullscreen = 0, .stretch = 0, .filter = FILTER_SMOOTH,
+    .scale = 0, .window_w = 0, .window_h = 0, .fullscreen = 0, .stretch = 0, .filter = FILTER_SMOOTH, .scaled_2d = 1,
     .frame_limit = 1, .vsync = 1, .gamepad = 1, .deadzone = -1, .pad2 = 1, .rumble = 1, .mouse_look = 1, .mouse_sens = 4,
     .keys = KEY_DEFAULTS,
 #define PAD_DEFAULTS { \

@@ -101,8 +101,8 @@
   ],
   [
    "layers_2d",
-   "native",
-   "Menus, HUD and story pages: native = at the PS2 resolution, scaled = at the 3D resolution"
+   "scaled",
+   "Menus, HUD, story pages and movies: scaled = at the 3D resolution, native = at the PS2 resolution"
   ],
   [
    "vsync",
@@ -421,7 +421,7 @@
     "id": "layers_2d",
     "label": "Menus and HUD",
     "group": "Picture",
-    "help": "Original keeps menus, the HUD and the story pages at the PS2 resolution, without seams.",
+    "help": "At 3D resolution makes menus, the HUD, story pages and movies clearer. Original keeps them at the PS2 resolution.",
     "choices": [
      {
       "label": "Original",
@@ -437,7 +437,7 @@
      }
     ],
     "defaults": {
-     "layers_2d": "native"
+     "layers_2d": "scaled"
     }
    },
    {

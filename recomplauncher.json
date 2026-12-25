@@ -353,7 +353,7 @@
       "id": "layers_2d",
       "label": "Menus and HUD",
       "group": "Picture",
-      "help": "Original keeps menus, the HUD and the story pages at the PS2 resolution, without seams.",
+      "help": "At 3D resolution makes menus, the HUD, story pages and movies clearer. Original keeps them at the PS2 resolution.",
       "choices": [
         {
           "label": "Original",
@@ -369,7 +369,7 @@
         }
       ],
       "defaults": {
-        "layers_2d": "native"
+        "layers_2d": "scaled"
       }
     },
     {
