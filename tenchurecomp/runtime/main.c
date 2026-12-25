@@ -306,7 +306,10 @@ void ws_sync(void) {
        and menus, so it is no sign (checked along the route, 2026-12-13) */
     extern volatile unsigned g_vu1_starts; static unsigned seen; static u64 vu1_frame;
     if (g_vu1_starts != seen) { seen = g_vu1_starts; if (g_frame > 60) vu1_frame = g_frame + 1; }   /* one run at boot (frame 4) */
-    int is2d = !vu1_frame || g_frame + 1 - vu1_frame > 20;
+    /* a level runs hidden behind the tutorial's menu (state 1) and its pages (2); 4 is a lesson. Leaving (8) stays
+       set afterwards, so there the menu must still be open (pad.c TUTOR_MENU) */
+    u32 tutor = mr16(0x0068a068u);
+    int is2d = !vu1_frame || g_frame + 1 - vu1_frame > 20 || (tutor & 3) || ((tutor & 8) && mr32(0x00477e0cu));
     if (is2d != g_ws_2d) {
         g_ws_2d = is2d;
         if (ws_mode() != WS_OFF) LOG("ws: picture %s at frame %llu\n", is2d ? "4:3 (no 3D view)" : "wide (3D view)", (unsigned long long)g_frame);

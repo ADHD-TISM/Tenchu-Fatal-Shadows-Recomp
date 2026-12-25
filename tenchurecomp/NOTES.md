@@ -276,7 +276,9 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
 - `layers_2d = scaled` is the default for new installs (an existing tenchu.ini keeps its value). `native` drew movies and
   menus with 224 lines; the movies have 480. Checked at 4x, OpenGL: logos, opening movie, title, main menu, tutorial
   pages, HUD of the swimming lesson: no seams, no shaking from field to field. Not checked: Vulkan, story pages, shop.
-- At 21:9 the tutorial menu has plain red areas at both sides, with either setting (open).
+- The tutorial menu had plain red areas at both sides in wide pictures: a level runs hidden behind it, so VU1 runs and
+  the picture went wide. Now 4:3 like the other menus (main.c ws_sync). The u16 at 0x0068a068 is the tutorial's state: 1 menu,
+  2 pages, 4 lesson, 8 leaving (stays set). Do not use gp 0x00477904 (9) for it: mission cutscenes set it too (fn 0x00177550).
 
 ## Text in wide pictures (2026-12-22)
 
