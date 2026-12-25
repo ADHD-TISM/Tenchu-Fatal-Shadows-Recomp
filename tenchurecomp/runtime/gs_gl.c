@@ -196,23 +196,28 @@ int gsvk_init(void); int gsvk_attach(HWND w); void gsvk_set_vsync(int on); void 
 static u64 n_presents, n_present_gaps, n_present_gaps_late; static double present_gap_max;
 static void choose_vsync(void);
 
-/* borderless fullscreen on the window's monitor (F11 or Alt+Enter toggles) */
-static RECT saved_rect; static int is_full;
+/* FULL_* on the window's monitor (F11 or Alt+Enter: a window and back to the last of the other two) */
+static RECT saved_rect; static volatile int is_full, last_full = FULL_ON;
+int gsgl_extra_row(void) { return is_full == FULL_BORDERLESS; }   /* the client row below the monitor: no picture there */
 static void set_fullscreen(HWND h, int on) {
     if (on == is_full) return;
     if (on) {
-        GetWindowRect(h, &saved_rect);
+        if (!is_full) GetWindowRect(h, &saved_rect);
         MONITORINFO mi = { sizeof mi };
         GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
         SetWindowLongA(h, GWL_STYLE, WS_POPUP | WS_VISIBLE);
         SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED);
+                     mi.rcMonitor.bottom - mi.rcMonitor.top + (on == FULL_BORDERLESS), SWP_FRAMECHANGED);
     } else {
         SetWindowLongA(h, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
         SetWindowPos(h, NULL, saved_rect.left, saved_rect.top, saved_rect.right - saved_rect.left,
                      saved_rect.bottom - saved_rect.top, SWP_FRAMECHANGED | SWP_NOZORDER);
     }
-    is_full = on;
+    is_full = on; if (on) last_full = on;
+    LOG("gs: window mode: %s\n", ((const char *[]){ "window", "fullscreen", "borderless" })[on]);
+}
+static void toggle_fullscreen(HWND h) {
+    set_fullscreen(h, is_full ? FULL_OFF : last_full);
 }
 
 int menu_on_key(WPARAM vk, LPARAM l); int menu_save_pending(void);
@@ -247,7 +252,7 @@ int gsgl_mouse_buttons(void) {
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_KEYDOWN:
-        if (w == VK_F11) { set_fullscreen(h, !is_full); return 0; }
+        if (w == VK_F11) { toggle_fullscreen(h); return 0; }
         if (w == VK_F12) {   /* the screenshot key (screenshot.c): once a press, saved at the next present */
             extern volatile int g_menu_visible;
             if (l & (1 << 30)) return 0;   /* auto-repeat of a held key */
@@ -257,7 +262,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (menu_on_key(w, l)) return 0;   /* Esc opens the in-game menu; while open it takes the keys */
         break;
-    case WM_SYSKEYDOWN: if (w == VK_RETURN && (l & (1 << 29))) { set_fullscreen(h, !is_full); return 0; } break;
+    case WM_SYSKEYDOWN: if (w == VK_RETURN && (l & (1 << 29))) { toggle_fullscreen(h); return 0; } break;
     case WM_SYSCOMMAND: if ((w & 0xfff0) == SC_KEYMENU) return 0; break;   /* Alt can be bound: it must not stop the game in the window menu */
     case WM_LBUTTONDOWN: { extern volatile int g_menu_visible; if (g_cfg.mouse_look && mouse_raw && !g_menu_visible) mouse_capture(h, 1); return 0; }
     case WM_LBUTTONUP: mouse_click = 0; return 0;
@@ -2482,7 +2487,7 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
         if (s == SCALE_MATCH) {
             RECT mr = { 0 };
             if (shown && wnd) GetClientRect(wnd, &mr);
-            s = mr.right > 0 && mr.bottom > 0 ? match_scale(mr.right, mr.bottom) : S;   /* no window, minimised: stays */
+            s = mr.right > 0 && mr.bottom > 0 ? match_scale(mr.right, mr.bottom - gsgl_extra_row()) : S;   /* no window, minimised: stays */
         }
         if (s > max_scale()) s = max_scale();
         if (s != S) apply_scale(s);
@@ -2545,13 +2550,13 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
     }
     if (!shown) { if (g_vkdev) vkd_end_frame(); return; }
     RECT cr; GetClientRect(wnd, &cr);
-    int cw = cr.right, ch = cr.bottom;
+    int cw = cr.right, ch = cr.bottom, ex = ch > 1 ? gsgl_extra_row() : 0, ph = ch - ex;   /* the picture's rows: ph, above ex */
     if (g_vkdev) {
         int ws_active(void); void ws_aspect(int, int *, int *);
         int an, ad; ws_aspect(frame_shape(), &an, &ad);
         int vw = cw, vh = cw * ad / an;
-        if (vh > ch) { vh = ch; vw = ch * an / ad; }
-        if (g_cfg.stretch) { vw = cw; vh = ch; }
+        if (vh > ph) { vh = ph; vw = ph * an / ad; }
+        if (g_cfg.stretch) { vw = cw; vh = ph; }
         dtex menu_tex = 0; float mrect[4] = { 0 };
         { extern volatile int g_menu_visible;
           if (g_menu_visible) {   /* the menu bitmap (menu.c), sized as menu_overlay does */
@@ -2569,7 +2574,7 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
           } }
         if (frames_since_check++ % 120 == 0 || vsync_recheck) { vsync_recheck = 0; choose_vsync(); }
         LARGE_INTEGER t0, t1, fq; QueryPerformanceCounter(&t0);
-        vkd_present(src, u0, v0, u1, v1, cw, ch, (cw - vw) / 2, (ch - vh) / 2, vw, vh, g_cfg.filter, vsync_interval > 0 ? vsync_interval : 1, menu_tex, mrect);
+        vkd_present(src, u0, v0, u1, v1, cw, ch, (cw - vw) / 2, ex + (ph - vh) / 2, vw, vh, g_cfg.filter, vsync_interval > 0 ? vsync_interval : 1, menu_tex, mrect);
         QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&fq);
         swap_wait_ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / fq.QuadPart;
         static LARGE_INTEGER last; static int have_last;
@@ -2604,9 +2609,9 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
         int ws_active(void); void ws_aspect(int, int *, int *);
         int an, ad; ws_aspect(frame_shape(), &an, &ad);   /* the shape the cameras were made for; once: the EE thread may change it */
         int vw = cw, vh = cw * ad / an;
-        if (vh > ch) { vh = ch; vw = ch * an / ad; }
-        if (g_cfg.stretch) { vw = cw; vh = ch; }
-        glViewport((cw - vw) / 2, (ch - vh) / 2, vw, vh);
+        if (vh > ph) { vh = ph; vw = ph * an / ad; }
+        if (g_cfg.stretch) { vw = cw; vh = ph; }
+        glViewport((cw - vw) / 2, ex + (ph - vh) / 2, vw, vh);
         cglUseProgram(cprog);
         cglActiveTexture(GL_TEXTURE0);
         cglBindTexture(GL_TEXTURE_2D, src);
@@ -2639,7 +2644,7 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
                 cglBindVertexArray(vao);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                 glBindFramebuffer(GL_FRAMEBUFFER, vkmode ? vk_fbo : 0);
-                glViewport((cw - vw) / 2, (ch - vh) / 2, vw, vh);
+                glViewport((cw - vw) / 2, ex + (ph - vh) / 2, vw, vh);
                 cglBindTexture(GL_TEXTURE_2D, ft);
                 fsr = 1;
             } else filter = FILTER_SMOOTH;
@@ -2666,8 +2671,8 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
     if (cw > 0 && ch > 0 && InterlockedExchange(&g_shot_request, 0)) {   /* the screenshot key (screenshot.c), OpenGL: before the menu */
-        u32 *pix = malloc((size_t)cw * ch * 4);
-        if (pix) { glReadPixels(0, 0, cw, ch, GL_RGBA, GL_UNSIGNED_BYTE, pix); screenshot_save(pix, cw, ch, 0, 1); }
+        u32 *pix = malloc((size_t)cw * ph * 4);
+        if (pix) { glReadPixels(0, ex, cw, ph, GL_RGBA, GL_UNSIGNED_BYTE, pix); screenshot_save(pix, cw, ph, 0, 1); }
     }
     { extern volatile int g_menu_visible; if (g_menu_visible) menu_overlay(cw, ch); }   /* in-game menu (menu.c) */
     {   /* GS_SHOT_WINDOW=1: with GS_SHOT, also save the presented window (debugging the present filter) */
@@ -2838,7 +2843,7 @@ int gsgl_init(int show_window, int scale) {
     if (!wnd) return 0;
     { RAWINPUTDEVICE rid = { 1, 2, 0, wnd }; mouse_raw = RegisterRawInputDevices(&rid, 1, sizeof rid); if (!mouse_raw) LOG("gs: no raw mouse input (mouse look off)\n"); }
     { extern volatile DWORD g_wnd_thread; g_wnd_thread = GetCurrentThreadId(); }   /* gsthread.c: its waits serve sent messages */
-    if (shown && g_cfg.fullscreen) set_fullscreen(wnd, 1);
+    if (shown && g_cfg.fullscreen) set_fullscreen(wnd, g_cfg.fullscreen);
     if (g_vkdev) {   /* Vulkan draws: no OpenGL at all */
         if (shown && !gsvk_attach(wnd)) LOG("vk: cannot present to the window\n");
         LOG("gs: Vulkan, scale %dx, window on %s%s\n", S, mon_found ? mon_name : "the default monitor", mon_found == 2 ? " (3440x1440)" : "");

@@ -421,3 +421,12 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
 - Hand test (the user): window, pad, sound, widescreen.
 - Widescreen: check cutscenes; perhaps keep the HUD at 4:3.
 - Mission 1 beyond the first fight: a route that sneaks and does a stealth kill.
+
+## Borderless window mode (2026-12-23, issue 3)
+
+- `fullscreen = 2` (menu and launcher: "Window mode: Borderless"): the window is one row taller than the monitor.
+  Fullscreen is also a borderless window, but of exactly the monitor's size, which a driver may take for exclusive
+  fullscreen. Not proven on NVIDIA; the player's OpenGL log has 0.17 to 0.34 s stops where the window mode changes.
+- The extra row is below the picture and black (`gsgl_extra_row`); it can lie on a monitor below. F12 leaves it out.
+- F11 / Alt+Enter: a window, and back to the last of Fullscreen and Borderless. Big Picture still forces `fullscreen=1`.
+- Checked: OpenGL, 8 frames identical to Fullscreen; Vulkan, the still pixels of the title screen identical.

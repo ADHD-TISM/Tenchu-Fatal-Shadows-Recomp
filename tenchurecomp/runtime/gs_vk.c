@@ -17,7 +17,7 @@
 #include "config.h"
 #include "gs_vk_spv.h"
 extern volatile LONG g_shot_request;
-void screenshot_save(uint32_t *pix, int w, int h, int bgra, int flip);
+void screenshot_save(uint32_t *pix, int w, int h, int bgra, int flip); int gsgl_extra_row(void);
 
 #define X(n) PFN_##n n;
 VK_FUNCS(X)
@@ -1237,6 +1237,7 @@ static int make_swapchain(int cw, int ch);
 static int no_area(void) { static int v = -1; if (v < 0) v = getenv("GS_PRESENT_BILINEAR") != 0; return v; }   /* the old filter, for comparison */
 void vkd_present(dtex src, float u0, float v0, float u1, float v1, int cw, int ch, int vx, int vy, int vw, int vh, int filter, int repeat, dtex menu, const float *mrect) {
     if (!surf || cw <= 0 || ch <= 0) { submit(0, 0); return; }
+    int ex = gsgl_extra_row();   /* once: the screenshot waits for the GPU, and the mode may change meanwhile */
     if (!swap || sc_broken || (int)sext.width != cw || (int)sext.height != ch) { sc_broken = 0; vkDeviceWaitIdle(vkc.dev); if (!make_swapchain(cw, ch)) { submit(0, 0); return; } }
     if ((int)sext.width != cw || (int)sext.height != ch) {
         /* the window changed size after the caller read it (the swapchain follows the
@@ -1334,7 +1335,7 @@ void vkd_present(dtex src, float u0, float v0, float u1, float v1, int cw, int c
             vkDeviceWaitIdle(vkc.dev);   /* once per screenshot */
             u32 *pix = malloc((size_t)sext.width * sext.height * 4);
             if (pix) memcpy(pix, shot_map, (size_t)sext.width * sext.height * 4);
-            screenshot_save(pix, (int)sext.width, (int)sext.height, sfmt == VK_FORMAT_B8G8R8A8_UNORM, 0);
+            screenshot_save(pix, (int)sext.width, (int)sext.height - ex, sfmt == VK_FORMAT_B8G8R8A8_UNORM, 0);
             vk_free_buffer(&shot_b, &shot_m, &shot_map);
         }
         VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &rel_sem[idx],

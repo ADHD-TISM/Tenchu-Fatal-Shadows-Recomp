@@ -77,7 +77,7 @@
   [
    "fullscreen",
    "0",
-   "1 = start in fullscreen (F11 or Alt+Enter switches while playing)"
+   "0 = a window, 1 = fullscreen, 2 = borderless window over the whole screen (F11 or Alt+Enter switches while playing)"
   ],
   [
    "window_size",
@@ -244,10 +244,10 @@
     "id": "fullscreen",
     "label": "Window mode",
     "group": "Picture",
-    "help": "F11 or Alt+Enter switches while playing.",
+    "help": "F11 or Alt+Enter switches while playing. Borderless looks like Fullscreen; try it if switching to another program stops the game for a moment.",
     "choices": [
      {
-      "label": "Window",
+      "label": "Windowed",
       "set": {
        "fullscreen": "0"
       }
@@ -256,6 +256,12 @@
       "label": "Fullscreen",
       "set": {
        "fullscreen": "1"
+      }
+     },
+     {
+      "label": "Borderless",
+      "set": {
+       "fullscreen": "2"
       }
      }
     ],

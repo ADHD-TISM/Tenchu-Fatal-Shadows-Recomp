@@ -41,7 +41,7 @@ enum { IT_RESUME, IT_HDR_DISPLAY, IT_WIDE, IT_ASPECT, IT_FILTER, IT_FULL, IT_VSY
        IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD1, IT_PAD2, IT_REMAP, IT_KEYS,
        IT_HDR_CHEATS, IT_GOD, IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_EXIT, IT_N };
 static const char *const label[IT_N] = {
-    "Resume", "Display", "Widescreen", "Picture shape", "Filter", "Fullscreen", "Vsync", "3D resolution", "Monitor", "Menus and HUD", "Skip intro movie",
+    "Resume", "Display", "Widescreen", "Picture shape", "Filter", "Window mode", "Vsync", "3D resolution", "Monitor", "Menus and HUD", "Skip intro movie",
     "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 1 pad", "Player 2 pad", "Remap controller", "Remap keyboard and mouse",
     "Cheats", "God mode", "Open log folder", "Copy log", "About", "Exit game",
 };
@@ -177,7 +177,7 @@ static void value_text(int i, char *out, size_t n) {
                            ""); break;
     case IT_ASPECT: snprintf(out, n, "%s", g_cfg.stretch ? "Stretch to window" : "Keep shape"); break;
     case IT_FILTER: snprintf(out, n, "%s", ((const char *[]){ "Smooth", "Sharp pixels", "Bilinear", "Sharp bilinear", "FSR 1" })[g_cfg.filter]); break;
-    case IT_FULL: snprintf(out, n, "%s", gsgl_is_fullscreen() ? "On" : "Off"); break;
+    case IT_FULL: snprintf(out, n, "%s", ((const char *[]){ "Windowed", "Fullscreen", "Borderless" })[gsgl_is_fullscreen()]); break;
     case IT_MONITOR: { int m = monitor_index();
         const char *s = m == 0 ? "Auto" : m == 1 ? "Primary" : g_cfg.monitor;   /* -1: the text in tenchu.ini */
         size_t len = strlen(s);
@@ -232,7 +232,7 @@ static void change(int i, int dir) {
     case IT_WIDE: g_cfg.widescreen = (g_cfg.widescreen + (dir > 0 ? 1 : WS_COUNT - 1)) % WS_COUNT; break;
     case IT_ASPECT: g_cfg.stretch = !g_cfg.stretch; break;
     case IT_FILTER: g_cfg.filter = (g_cfg.filter + (dir > 0 ? 1 : FILTER_COUNT - 1)) % FILTER_COUNT; break;
-    case IT_FULL: gsgl_set_fullscreen(!gsgl_is_fullscreen()); break;
+    case IT_FULL: gsgl_set_fullscreen((gsgl_is_fullscreen() + (dir > 0 ? 1 : FULL_COUNT - 1)) % FULL_COUNT); break;
     case IT_VSYNC: g_cfg.vsync = !g_cfg.vsync; gsgl_recheck_vsync(); break;
     case IT_MONITOR: {   /* Auto, Primary, each monitor; text tenchu.ini had that names none of them starts at Auto */
         int count = 2 + gsgl_monitor_count(), m = monitor_index();

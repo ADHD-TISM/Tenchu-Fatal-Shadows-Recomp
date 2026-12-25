@@ -226,7 +226,7 @@ static void set(const char *k, char *v, int line) {
             g_cfg.window_w = w < 320 ? 320 : w > 16384 ? 16384 : w; g_cfg.window_h = h < 240 ? 240 : h > 16384 ? 16384 : h;
         }
     }
-    else if (!_stricmp(k, "fullscreen")) g_cfg.fullscreen = as_bool(v);
+    else if (!_stricmp(k, "fullscreen")) g_cfg.fullscreen = !strcmp(v, "2") || !_stricmp(v, "borderless") ? FULL_BORDERLESS : as_bool(v) ? FULL_ON : FULL_OFF;
     else if (!_stricmp(k, "monitor")) {   /* auto (or empty) | primary | part of a monitor's name (gs_gl.c) */
         if (!_stricmp(v, "auto")) g_cfg.monitor[0] = 0;
         else snprintf(g_cfg.monitor, sizeof g_cfg.monitor, "%s", v);

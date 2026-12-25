@@ -48,8 +48,8 @@ Checked by hand and with scripted runs:
 - The opening movie plays on the first launch and is skipped after that
   (setting "Opening movie": after the first launch, always, never). The
   SEGA, K2 and FromSoftware logos always show.
-- Internal resolution up to 8x, picture filters (FSR 1 among them), windowed or
-  full screen, V-Sync.
+- Internal resolution up to 8x, picture filters (FSR 1 among them), windowed,
+  full screen or borderless, V-Sync.
 
 Not checked yet: the rest of mission 2 and everything after it, bosses, the
 other characters, two-player modes. If you get further, please open an issue

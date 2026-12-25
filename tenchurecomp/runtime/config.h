@@ -36,13 +36,17 @@ enum { FILTER_SMOOTH, FILTER_NEAREST, FILTER_BILINEAR, FILTER_SHARP, FILTER_FSR,
 /* widescreen, in the menu's order. The game knows off and on (16:9); the wider two replace its 16:9 at the camera */
 enum { WS_OFF, WS_16_9, WS_21_9, WS_32_9, WS_COUNT };
 
+/* fullscreen, in the menu's order. FULL_BORDERLESS is one row taller than the monitor: a driver may take a window
+   of exactly the monitor's size for exclusive fullscreen, which stops the game when it switches */
+enum { FULL_OFF, FULL_ON, FULL_BORDERLESS, FULL_COUNT };
+
 /* skip_intro, in the menu's order */
 enum { SKIP_AFTER_FIRST, SKIP_ALWAYS, SKIP_NEVER, SKIP_COUNT };
 
 typedef struct {
     int scale;             /* internal resolution 1..8, SCALE_MATCH = what the window needs (0 = leave the command line's) */
     int window_w, window_h; /* client size; 0 = default */
-    int fullscreen;         /* borderless on the chosen monitor */
+    int fullscreen;         /* FULL_*: how the window covers its monitor */
     int skip_intro;         /* SKIP_*: when Start is pressed for the player during the opening movie (pad.c) */
     int intro_seen;         /* the settings file says the intro movie has played once (pad.c writes it) */
     int widescreen;         /* WS_*: wider 3D view (camera hooks in main.c) and a picture of that shape */
