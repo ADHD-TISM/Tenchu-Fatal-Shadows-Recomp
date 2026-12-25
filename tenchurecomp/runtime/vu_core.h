@@ -467,13 +467,33 @@ AI int lower(vu_t *v, u32 w, u32 pc, u32 *target, int vu) {
  * the flag update; CL: the sources are clamped already (upper()). VU_PAIR_JRG
  * is the delay slot of a JR/JALR: a target outside OK (the run entries and
  * return points the clamp analysis starts from) runs in the interpreter. */
+/* the unit a compiled program runs on: VU1, or VU0 with VU_REC_UNIT0 (set by tools/recomp_vu.py) */
+#ifdef VU_REC_UNIT0
+#define VU_U 0
+#define VU_R_VF ee.vf
+#define VU_R_VI ee.vi
+#define VU_R_ACC (&ee.vacc)
+#define VU_R_Q (&ee.vq)
+#define VU_R_I (&ee.vi_reg)
+#define VU_R_MEM vu0_mem
+#define VU_R_QMASK 0xff
+#else
+#define VU_U 1
+#define VU_R_VF vu1_vf
+#define VU_R_VI vu1_vi
+#define VU_R_ACC (&vu1_acc)
+#define VU_R_Q (&vu1_q)
+#define VU_R_I (&vu1_i)
+#define VU_R_MEM vu1_mem
+#define VU_R_QMASK 0x3ff
+#endif
 #define VU_PAIR(P, LO, HI, FL, CL) VU_PAIR_G(P, LO, HI, FL, CL, (const u8 *)0)
 #define VU_PAIR_JRG(P, LO, HI, FL, CL, OK) VU_PAIR_G(P, LO, HI, FL, CL, OK)
 #define VU_PAIR_G(P, LO, HI, FL, CL, OK) do {                                        \
         upres up_; u32 tg_ = 0; int br_ = 0;                                         \
-        pre_wait(v, (HI), (LO), 1); upper(v, (HI), &up_, (CL));                      \
+        pre_wait(v, (HI), (LO), VU_U); upper(v, (HI), &up_, (CL));                      \
         if ((HI) & 0x80000000u) IP(v)->u = (LO);                                      \
-        else br_ = lower(v, (LO), (P), &tg_, 1);                                     \
+        else br_ = lower(v, (LO), (P), &tg_, VU_U);                                     \
         upper_commit_fl(v, &up_, (FL) || (VU_FLAG_LAT > 0 && VU_FLAG_LAT != 4)); clip_tick(v); \
         if (v->q_wait && --v->q_wait == 0) QP(v)->u = v->q_pend;                      \
         if (v->p_wait && --v->p_wait == 0) v->p = v->p_pend;                         \
@@ -495,9 +515,9 @@ AI int lower(vu_t *v, u32 w, u32 pc, u32 *target, int vu) {
  * work and the Q/P countdowns remain; it falls through to the next pair */
 #define VU_PAIR_PLAIN(P, LO, HI, FL, CL) do {                                        \
         upres up_; u32 tg_ = 0;                                                      \
-        pre_wait(v, (HI), (LO), 1); upper(v, (HI), &up_, (CL));                      \
+        pre_wait(v, (HI), (LO), VU_U); upper(v, (HI), &up_, (CL));                      \
         if ((HI) & 0x80000000u) IP(v)->u = (LO);                                      \
-        else (void)lower(v, (LO), (P), &tg_, 1);                                     \
+        else (void)lower(v, (LO), (P), &tg_, VU_U);                                     \
         upper_commit_fl(v, &up_, (FL) || (VU_FLAG_LAT > 0 && VU_FLAG_LAT != 4)); clip_tick(v); \
         if (v->q_wait && --v->q_wait == 0) QP(v)->u = v->q_pend;                      \
         if (v->p_wait && --v->p_wait == 0) v->p = v->p_pend;                         \
@@ -508,27 +528,27 @@ AI int lower(vu_t *v, u32 w, u32 pc, u32 *target, int vu) {
  * files stay the globals (rf1). VU_REC_LEAVE writes the copy back before the
  * chunk returns or hands over to the interpreter. */
 #define VU_REC_ENTER                                                                  \
-    vu_t lv_; lv_.rf1 = 1; lv_.p = VU[1].p; lv_.status = VU[1].status;                \
-    lv_.mac = VU[1].mac; lv_.q_pend = VU[1].q_pend; lv_.p_pend = VU[1].p_pend;        \
-    lv_.q_wait = VU[1].q_wait; lv_.p_wait = VU[1].p_wait; lv_.tpc = VU[1].tpc;        \
-    lv_.clip_new = VU[1].clip_new; lv_.tick = VU[1].tick; lv_.due = VU[1].due;       \
-    lv_.pl = VU[1].pl;   /* the clip and MAC/status queues stay in VU[1] (indexed: kept out of lv_) */ \
+    vu_t lv_; lv_.rf1 = 1; lv_.p = VU[VU_U].p; lv_.status = VU[VU_U].status;                \
+    lv_.mac = VU[VU_U].mac; lv_.q_pend = VU[VU_U].q_pend; lv_.p_pend = VU[VU_U].p_pend;        \
+    lv_.q_wait = VU[VU_U].q_wait; lv_.p_wait = VU[VU_U].p_wait; lv_.tpc = VU[VU_U].tpc;        \
+    lv_.clip_new = VU[VU_U].clip_new; lv_.tick = VU[VU_U].tick; lv_.due = VU[VU_U].due;       \
+    lv_.pl = VU[VU_U].pl;   /* the clip and MAC/status queues stay in VU[1] (indexed: kept out of lv_) */ \
     vu_t *const v = &lv_
 /* VU_REC_LOCAL_VF: the chunk also keeps the VF registers it uses in a local
  * array (copied in after this, back before it leaves: tools/recomp_vu.py);
  * the other register files stay the globals, now through constant pointers. */
 #define VU_REC_LOCAL_VF(arr)                                                          \
-    vf128 arr[32]; lv_.rf1 = 0; lv_.vf = arr; lv_.vi = vu1_vi; lv_.acc = &vu1_acc;    \
-    lv_.q = &vu1_q; lv_.i = &vu1_i; lv_.mem = vu1_mem; lv_.qmask = 0x3ff
+    vf128 arr[32]; lv_.rf1 = 0; lv_.vf = arr; lv_.vi = VU_R_VI; lv_.acc = VU_R_ACC;    \
+    lv_.q = VU_R_Q; lv_.i = VU_R_I; lv_.mem = VU_R_MEM; lv_.qmask = VU_R_QMASK
 /* VU_REC_LOCAL_VI: the integer registers (and the flag/clip words vi16-20) in a local
  * array too, copied in after VU_REC_LOCAL_VF and back before the chunk leaves: as
  * globals every VI read was a load, since any store might have changed them */
-#define VU_REC_LOCAL_VI(arr) u32 arr[32]; memcpy(arr, vu1_vi, sizeof arr); lv_.vi = arr
+#define VU_REC_LOCAL_VI(arr) u32 arr[32]; memcpy(arr, VU_R_VI, sizeof arr); lv_.vi = arr
 #define VU_REC_LEAVE do {                                                             \
-        VU[1].p = lv_.p; VU[1].status = lv_.status; VU[1].mac = lv_.mac;             \
-        VU[1].q_pend = lv_.q_pend; VU[1].p_pend = lv_.p_pend;                         \
-        VU[1].q_wait = lv_.q_wait; VU[1].p_wait = lv_.p_wait; VU[1].tpc = lv_.tpc;    \
-        VU[1].clip_new = lv_.clip_new; VU[1].tick = lv_.tick; VU[1].due = lv_.due;   \
+        VU[VU_U].p = lv_.p; VU[VU_U].status = lv_.status; VU[VU_U].mac = lv_.mac;             \
+        VU[VU_U].q_pend = lv_.q_pend; VU[VU_U].p_pend = lv_.p_pend;                         \
+        VU[VU_U].q_wait = lv_.q_wait; VU[VU_U].p_wait = lv_.p_wait; VU[VU_U].tpc = lv_.tpc;    \
+        VU[VU_U].clip_new = lv_.clip_new; VU[VU_U].tick = lv_.tick; VU[VU_U].due = lv_.due;   \
     } while (0)
 void vu_rec_fallback(vu_t *v, u32 next, int ea, int bp, u32 bt);
 void vu_rec_new_entry(vu_t *v, u32 pc);

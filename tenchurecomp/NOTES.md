@@ -301,7 +301,7 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
   `python -I launcher/mkmanifest.py` writes `recomplauncher.json` from it.
 - New in ps2launcher.py: an IOP module named `elf:<NAME>.IRX` is cut out of the ELF with
   tools/irxextract.py (Tenchu has no .IRX files on the disc).
-- `vu_recipe.json` (tools/mkvurecipe.py): all 8 VU1 snapshots are rebuilt from SLUS_211.29.
+- `vu_recipe.json` (tools/mkvurecipe.py): all 15 VU1 snapshots and the VU0 one are rebuilt from SLUS_211.29.
 - WRC's intro skip (pad.c skip_intro) watched WRC's movie sectors in iop.c: removed there, so
   it can never press X in Tenchu. The setting is gone from the launcher profile.
 - Checked offline (PS2L_CLANG = the RecompDev clang, project = a copy of the tracked files):
@@ -440,3 +440,14 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
 - Measured (7800X3D, OpenGL 1x, no limit): intro 5.9 -> 4.1 ms a frame; level 1 on 2 cores 7.2 -> 5.0 s for 800 frames.
 - Checked: old and new code give the same bytes and registers on random data; 190 game frames identical to v0.1.8.
 - Next costs: `kernel.c` `pick()` and the yield syscall (19% of the intro's EE thread), `vif.c` (24% of the VU stage).
+
+## All VU programs compiled (2026-12-24)
+- The game has 4 VU1 programs (SLUS_211.29 file offsets in tools/mkvustates.py) and uploads them over each
+  other without clearing: 15 possible states of VU1 code memory. 8 were recorded; play reached 3 more
+  (150a789024951349 in the swimming lesson, a493033467744195 and 8e5c4e1193191672 late in play), which ran in the
+  interpreter. mkvustates.py writes all 15 with every start point; no VU_RECORD route is needed.
+- recomp_vu.py: states with the same reachable code share one function, and code after a jump that is always taken
+  is no longer followed. 5 compiled programs (4 VU1, 1 VU0), 1.0 MB of C instead of 5.5 MB.
+- VU0 (db16f92f325e41a6, 264 pairs, started by VCALLMS on the EE thread) is compiled too. It keeps all flag
+  updates: the EE can read them. The interpreter stays as the fallback, and for VU_INTERP.
+- Check without the game: tools/vutest.c (build line in the file). With the game: VU_CHECK=1 covers VU0 and VU1.

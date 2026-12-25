@@ -681,7 +681,7 @@ def generated_ok(P, C, disc):
 
 
 def build_vu_snapshots(P, log):
-    """Rebuild the VU1 code snapshots from the game's own files: the recipe says where each piece is."""
+    """Rebuild the VU code snapshots from the game's own files: the recipe says where each piece is."""
     with open(os.path.join(P.project, GAME["vu_recipe"]), encoding="utf-8") as f:
         recipe = json.load(f)
     cache, outs = {}, []
@@ -696,15 +696,15 @@ def build_vu_snapshots(P, log):
                 raise Fail("%s is shorter than expected: is the disc %s?" % (name, GAME["serial"]))
             code[pc["vu"]:pc["vu"] + pc["len"]] = piece
         if hashlib.sha256(code).hexdigest() != snap["sha256"]:
-            raise Fail("a VU1 program read from the disc does not match: is the disc %s (%s)?"
+            raise Fail("a VU program read from the disc does not match: is the disc %s (%s)?"
                        % (GAME["name"], GAME["serial"]))
-        base = os.path.join(P.gen_vu, "vu1_%s" % snap["hash"])
+        base = os.path.join(P.gen_vu, "vu%d_%s" % (snap.get("unit", 1), snap["hash"]))
         with open(base + ".bin", "wb") as f:
             f.write(code)
         with open(base + ".pcs", "w") as f:
             f.write("\n".join(snap["pcs"]) + "\n")
         outs.append(base + ".bin")
-    log("  %d VU1 program(s) rebuilt from the disc" % len(outs))
+    log("  %d VU program(s) rebuilt from the disc" % len(outs))
     return outs
 
 
@@ -744,7 +744,7 @@ def generate(P, C, disc, log):
             raise Fail("the game code has no IOP module %s" % fpath[len(ELF_MOD):])
         run([py, "-I", os.path.join(tools, "recomp_iop.py"), src, name, addr, P.gen_iop], log, cwd=P.project)
     if GAME.get("vu_recipe"):
-        log("translating the VU1 microcode")
+        log("translating the VU microcode")
         snaps = build_vu_snapshots(P, log)
         run([py, "-I", os.path.join(tools, "recomp_vu.py"), os.path.join(P.gen_vu, "vu1_rec.h")] + snaps, log,
             cwd=P.project)

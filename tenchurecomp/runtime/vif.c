@@ -302,7 +302,7 @@ static void data_word(vif_t *v, u32 w) {
     case 0x31: v->col[4 - v->remain] = w; break;
     case 0x4a: {
         u8 *p = v->code + (v->mpg_addr & v->cmask);
-        if (!v->scan && memcmp(p, &w, 4)) { memcpy(p, &w, 4); if (v->code == vu1_code) { extern u32 vu1_code_gen; vu1_code_gen++; } }
+        if (!v->scan && memcmp(p, &w, 4)) { memcpy(p, &w, 4); extern u32 vu0_code_gen, vu1_code_gen; if (v->code == vu1_code) vu1_code_gen++; else vu0_code_gen++; }
         v->mpg_addr += 4; break; }
     case 0x50: case 0x51:
         v->buf[v->nbuf++] = w;

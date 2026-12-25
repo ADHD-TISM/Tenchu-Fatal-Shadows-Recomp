@@ -179,12 +179,13 @@ static int rec_init;
 typedef struct { u64 hash; u16 pcs[64]; int npcs; } snap_t;
 static snap_t snaps[64]; static int nsnaps; static snap_t *cur_snap;
 
-static u64 hash_code(void) {
+static u64 hash_mem(const u8 *m, int n) {
     u64 h = 0xcbf29ce484222325ull;
-    const u64 *p = (const u64 *)vu1_code;
-    for (int i = 0; i < 0x4000 / 8; i++) { h ^= p[i]; h *= 0x100000001b3ull; }
+    const u64 *p = (const u64 *)m;
+    for (int i = 0; i < n / 8; i++) { h ^= p[i]; h *= 0x100000001b3ull; }
     return h;
 }
+static u64 hash_code(void) { return hash_mem(vu1_code, 0x4000); }
 
 static void rec_pcs(snap_t *s) {
     if (!rec_dir) return;
@@ -230,9 +231,14 @@ static void vu1_code_check(u32 pc) {
 
 static void vu_interp_state(vu_t *v, u32 pc, int n, int end_after, int branch_pending, u32 branch_to);
 static void vu_interp(vu_t *v, u32 pc, int n) { vu_interp_state(v, pc, n, -1, 0, 0); }
-static u64 n_rec_fallback;
+static u64 n_rec_fallback, n_rec0_fallback;
+static u64 vu0_code_hash;
 /* a recompiled program jumped to a pair the recompiler did not generate */
 void vu_rec_fallback(vu_t *v, u32 next, int ea, int bp, u32 bt) {
+    if (v == &VU[0]) {   /* VU0 runs on the EE thread: nothing shared with the VU1 list below */
+        static int told; if (!n_rec0_fallback++ || told < 8) { told++; LOG("vu: recompiled VU0 code jumped to %04x, not generated (vu0_%016llx.pcs)\n", next & 0x3ff8, (unsigned long long)vu0_code_hash); }
+        vu_interp_state(v, next, 0, ea, bp, bt); return;
+    }
     static struct { u16 pc; u64 hash; } seen[64]; static int nseen;   /* by pc and program: two programs can miss the same pc (Codex) */
     n_rec_fallback++;
     u16 p = (u16)(next & 0x3ff8); int k;
@@ -243,6 +249,11 @@ void vu_rec_fallback(vu_t *v, u32 next, int ea, int bp, u32 bt) {
 /* a run starts at a pc that was not recorded as an entry (VU_RECORD): the
  * clamp analysis did not start from it, so it is interpreted */
 void vu_rec_new_entry(vu_t *v, u32 pc) {
+    if (v == &VU[0]) {
+        static int told; n_rec0_fallback++;
+        if (told < 8) { told++; LOG("vu: VU0 run starts at %04x, not a known entry: interpreted (vu0_%016llx.pcs)\n", pc & 0x3ff8, (unsigned long long)vu0_code_hash); }
+        vu_interp(v, pc, 0); return;
+    }
     static u16 seen[64]; static int nseen;
     u16 p = (u16)(pc & 0x3ff8); int k;
     for (k = 0; k < nseen && seen[k] != p; k++) {}
@@ -252,7 +263,7 @@ void vu_rec_new_entry(vu_t *v, u32 pc) {
 #if __has_include("vu1_rec.h")
 #include "vu1_rec.h"
 #else
-static const struct { u64 hash; void (*fn)(vu_t *, u32); } vu1_rec_table[] = { { 0, 0 } };
+static const struct { u64 hash; void (*fn)(vu_t *, u32); } vu1_rec_table[] = { { 0, 0 } }, vu0_rec_table[] = { { 0, 0 } };
 #endif
 
 static void (*rec_fn)(vu_t *, u32);
@@ -268,7 +279,7 @@ static void snap_take(vu1_snap *s, vu_t *v) {
     memcpy(s->vf, VFP(v), sizeof s->vf); s->acc = *ACCP(v); memcpy(s->vi, VIP(v), sizeof s->vi);
     s->q = *v->q; s->i = *v->i; s->p = v->p; s->status = v->status; s->mac = v->mac;
     s->q_pend = v->q_pend; s->p_pend = v->p_pend; s->q_wait = v->q_wait; s->p_wait = v->p_wait; s->tpc = v->tpc;
-    memcpy(s->mem, MEMP(v), sizeof s->mem);
+    memcpy(s->mem, MEMP(v), (QMASK(v) + 1) << 4);
     s->clip_new = v->clip_new; s->cp_n = v->pl->cp_n; s->fl_n = v->pl->fl_n; s->cp_h = v->pl->cp_h; s->fl_h = v->pl->fl_h; s->tick = v->tick; s->due = v->due;
     memcpy(s->cp_val, v->pl->cp_val, 16); memcpy(s->cp_cnt, v->pl->cp_cnt, 16); memcpy(s->fl_mac, v->pl->fl_mac, 16); memcpy(s->fl_st, v->pl->fl_st, 16); memcpy(s->fl_cnt, v->pl->fl_cnt, 16);
 }
@@ -276,7 +287,7 @@ static void snap_put(const vu1_snap *s, vu_t *v) {
     memcpy(VFP(v), s->vf, sizeof s->vf); *ACCP(v) = s->acc; memcpy(VIP(v), s->vi, sizeof s->vi);
     *v->q = s->q; *v->i = s->i; v->p = s->p; v->status = s->status; v->mac = s->mac;
     v->q_pend = s->q_pend; v->p_pend = s->p_pend; v->q_wait = s->q_wait; v->p_wait = s->p_wait; v->tpc = s->tpc;
-    memcpy(MEMP(v), s->mem, sizeof s->mem);
+    memcpy(MEMP(v), s->mem, (QMASK(v) + 1) << 4);
     v->clip_new = s->clip_new; v->pl->cp_n = s->cp_n; v->pl->fl_n = s->fl_n; v->pl->cp_h = s->cp_h; v->pl->fl_h = s->fl_h; v->tick = s->tick; v->due = s->due;
     memcpy(v->pl->cp_val, s->cp_val, 16); memcpy(v->pl->cp_cnt, s->cp_cnt, 16); memcpy(v->pl->fl_mac, s->fl_mac, 16); memcpy(v->pl->fl_st, s->fl_st, 16); memcpy(v->pl->fl_cnt, s->fl_cnt, 16);
 }
@@ -510,6 +521,37 @@ static void vu1_run_compiled(vu_t *v, u32 pc) {
     { u32 k0 = v->tick; rec_fn(v, pc); if (bench_real && bench_n && !bench_real[bench_n - 1]) bench_real[bench_n - 1] = (u32)(v->tick - k0); }
 }
 
+/* VU0 (EE thread): the same with its own program table. The code is looked up again
+ * after an MPG that changed it (vu0_code_gen, vif.c). VU_INTERP and VU_CHECK cover VU0 too.
+ * shortcut: a direct EE store to VU0 micro memory is seen only at the next frame. Tenchu has
+ * none (it uploads by VIF0); compare on every run for a game that does. */
+u32 vu0_code_gen = 1;
+static u64 n_rec0_runs, n_check0_runs, n_check0_bad;
+static void vu0_run_compiled(vu_t *v, u32 pc) {
+    static int mode = -1; static u32 gen; static u64 frame; static u8 code[0x1000]; static void (*fn)(vu_t *, u32);
+    if (mode < 0) {   /* compiled for both delays 4 and no FMAC stalls; read once: FLAG_LAT_PROG changes g_flag_lat on the VU1 thread */
+        const char *e = getenv("VU_STALL");
+        mode = getenv("VU_INTERP") || (e && *e == '1') || g_flag_lat != 4 || g_clip_lat != 4 ? 0 : getenv("VU_CHECK") ? 2 : 1;
+    }
+    if (mode && (gen != vu0_code_gen || (frame != g_frame && memcmp(code, vu0_code, sizeof code)))) {
+        memcpy(code, vu0_code, sizeof code); vu0_code_hash = hash_mem(code, sizeof code); fn = 0;
+        for (int k = 0; vu0_rec_table[k].fn; k++) if (vu0_rec_table[k].hash == vu0_code_hash) fn = vu0_rec_table[k].fn;
+        static int told; if (told < 8) { told++; LOG("vu: VU0 code %016llx %s\n", (unsigned long long)vu0_code_hash, fn ? "runs recompiled" : "not recompiled, interpreting"); }
+    }
+    gen = vu0_code_gen; frame = g_frame;
+    if (!mode || !fn) { vu_interp(v, pc, 0); return; }
+    n_rec0_runs++;
+    if (mode == 1) { fn(v, pc); return; }
+    static vu1_snap before, ref, got; char why[160] = "";
+    snap_take(&before, v); vu_interp(v, pc, 0); snap_take(&ref, v);
+    snap_put(&before, v); fn(v, pc); clip_flush(v); snap_take(&got, v);   /* the interpreter flushes too; vu_run's own flush then finds nothing */
+    n_check0_runs++;
+    int bad = snap_diff(&ref, &got, why, sizeof why);
+    if (!bad && (ref.vi[16] != got.vi[16] || ref.vi[17] != got.vi[17] || ref.status != got.status || ref.mac != got.mac || ref.fl_n != got.fl_n || ref.tick != got.tick)) { bad = 1;
+        snprintf(why, sizeof why, "status %x vs %x, mac %x vs %x, vi16 %x vs %x, vi17 %x vs %x, tick %x vs %x", ref.status, got.status, ref.mac, got.mac, ref.vi[16], got.vi[16], ref.vi[17], got.vi[17], ref.tick, got.tick); }
+    if (bad && n_check0_bad++ < 20) LOG("vu: VU_CHECK mismatch in VU0 at entry %04x (frame %llu): %s\n", pc, (unsigned long long)g_frame, why);
+}
+
 /* ---- run --------------------------------------------------------------------------- */
 static u32 vu1_prog_pc;   /* debug: start of the VU1 program now running (MSCNT keeps the last one) */
 static void vu_run(int n, u32 pc) {
@@ -537,7 +579,7 @@ static void vu_run(int n, u32 pc) {
         extern u64 g_vu1_tsc, g_vu1_tsc_runs, g_vu1_tsc_pairs; extern int g_vu1_tsc_on;
         if (g_vu1_tsc_on) { g_vu1_tsc += __rdtsc() - t0; g_vu1_tsc_runs++; g_vu1_tsc_pairs += (u32)(v->tick - k0); }
     }
-    else vu_interp(v, pc, n);
+    else vu0_run_compiled(v, pc);
     _mm_setcsr(csr);
     if (n == 1 && vu1_kick_pend) vu1_kick_now();   /* a kick in the program's last pairs */
     VIP(v)[16] = v->status; VIP(v)[17] = v->mac;
@@ -708,5 +750,7 @@ void vu_stats(void) {
         (unsigned long long)VU[0].pairs, (unsigned long long)VU[1].runs, (unsigned long long)VU[1].pairs);
     LOG("vu: vu1 %llu recompiled runs, %llu checked, %llu mismatches\n", (unsigned long long)n_rec_runs,
         (unsigned long long)n_check_runs, (unsigned long long)n_check_bad);
+    LOG("vu: vu0 %llu recompiled runs, %llu interpreted, %llu checked, %llu mismatches\n", (unsigned long long)n_rec0_runs,
+        (unsigned long long)n_rec0_fallback, (unsigned long long)n_check0_runs, (unsigned long long)n_check0_bad);
     if (n_rec_fallback) LOG("vu: vu1 %llu jumps to pairs that were not recompiled (interpreted)\n", (unsigned long long)n_rec_fallback);
 }

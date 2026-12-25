@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Write vu_recipe.json: where each recorded VU1 code snapshot (gen_vu/vu1_*.bin)
+"""Write vu_recipe.json: where each VU code snapshot (gen_vu/vu1_*.bin, vu0_*.bin)
 is found inside the game's own files, so the launcher can rebuild the snapshots
 from the user's disc and the repository carries no game code.
 
     python -I tools/mkvurecipe.py gen_vu vu_recipe.json ../disc/SLUS_203.35 [more disc files]
 
-Run it again after recording new VU1 programs (VU_RECORD) and adding them to gen_vu/.
+Run it again after tools/mkvustates.py, or after recording new VU1 programs (VU_RECORD) and adding them to gen_vu/.
 """
 import sys, os, json, hashlib, glob
 
@@ -47,7 +47,7 @@ def main(argv):
         with open(f, "rb") as fh:
             srcs.append((os.path.basename(f), fh.read()))
     snaps, bad = [], 0
-    for b in sorted(glob.glob(os.path.join(gen_vu, "vu1_*.bin"))):
+    for b in sorted(glob.glob(os.path.join(gen_vu, "vu[01]_*.bin"))):
         with open(b, "rb") as fh:
             code = fh.read()
         with open(b[:-4] + ".pcs") as fh:
@@ -57,12 +57,12 @@ def main(argv):
             print("%s: code at VU offset 0x%x is not in the given files" % (os.path.basename(b), at))
             bad += 1
             continue
-        snaps.append({"hash": os.path.basename(b)[4:-4], "size": len(code),
+        snaps.append({"unit": int(os.path.basename(b)[2]), "hash": os.path.basename(b)[4:-4], "size": len(code),
                       "sha256": hashlib.sha256(code).hexdigest(), "pieces": pieces, "pcs": pcs})
     if bad:
         sys.exit("%d snapshot(s) not found: name the disc file that holds them" % bad)
-    doc = {"comment": "VU1 code snapshots rebuilt from the game's files at build time (the launcher reads this); "
-                      "vu = offset in VU1 code memory, file = offset in from_file",
+    doc = {"comment": "VU1 and VU0 code snapshots rebuilt from the game's files at build time (the launcher reads this); "
+                      "vu = offset in the unit's code memory, file = offset in from_file",
            "snapshots": snaps}
     with open(out, "w", newline="\n") as fh:
         json.dump(doc, fh, indent=1)
