@@ -18,6 +18,7 @@
 #include "rt.h"
 #include <windows.h>
 #include <math.h>
+#include <emmintrin.h>
 
 u32 *hw_dma_regs(int ch);
 
@@ -46,6 +47,7 @@ static struct {
 } ipu;
 
 static void *ipu_fiber, *ipu_caller;
+static u32 *d3, *d4;             /* channel registers: CHCR MADR QWC TADR */
 static u32 ctrl_value(void);
 static int in_fiber;
 
@@ -169,10 +171,11 @@ static const u8 qscale_nl[32] = { 0,1,2,3,4,5,6,7,8,10,12,14,16,18,20,22,24,28,3
 static const u8 default_intra[64] = {      /* zigzag order, as SETIQ receives it */
      8,16,16,19,16,19,22,22,22,22,22,22,26,24,26,27,27,27,26,26,26,26,27,27,27,29,29,29,34,34,34,29,
     29,29,27,27,29,29,32,32,34,34,37,38,37,35,35,34,35,38,38,40,40,40,48,48,46,46,56,56,58,69,69,83 };
-static double idct_c[8][8];
+static double idct_ct[8][8];      /* [frequency][position] */
 
 void ipu_init(void) {
     int bad = 0;
+    d3 = hw_dma_regs(3); d4 = hw_dma_regs(4);
     bad |= vlc_build(lut_mbai, t_mbai, "mbai");
     bad |= vlc_build(lut_mbt[1], t_mbt_i, "mbt_i");
     bad |= vlc_build(lut_mbt[2], t_mbt_p, "mbt_p");
@@ -189,7 +192,7 @@ void ipu_init(void) {
     for (int i = 0; i < 64; i++) { ipu.iqm[0][zigzag[i]] = default_intra[i]; ipu.iqm[1][i] = 16; }
     for (int x = 0; x < 8; x++)
         for (int u = 0; u < 8; u++)
-            idct_c[x][u] = (u ? 0.5 : 0.5 / sqrt(2.0)) * cos((2 * x + 1) * u * M_PI / 16.0);
+            idct_ct[u][x] = (u ? 0.5 : 0.5 / sqrt(2.0)) * cos((2 * x + 1) * u * M_PI / 16.0);
 }
 
 /* ---- DMA channels ------------------------------------------------------- */
@@ -199,8 +202,8 @@ static u8 *dma_mem(u32 a) {
 }
 
 /* Move ch4 data into the input FIFO until it is full or the channel stops. */
-static void in_fill(void) {
-    u32 *r = hw_dma_regs(4);
+static void in_fill_dma(void) {
+    u32 *r = d4;
     while (ipu.in_qw < IN_MAX && (r[0] & 0x100)) {
         if ((r[2] & 0xffff) == 0) {
             int chain = ((r[0] >> 2) & 3) == 1;
@@ -238,9 +241,12 @@ static void in_fill(void) {
     }
 }
 
+/* called for every code read: nothing to do is the usual case */
+static inline void in_fill(void) { if (ipu.in_qw < IN_MAX && (d4[0] & 0x100)) in_fill_dma(); }
+
 /* Push the output FIFO into memory while ch3 is running. */
 static void out_drain(void) {
-    u32 *r = hw_dma_regs(3);
+    u32 *r = d3;
     while (ipu.out_qw && (r[0] & 0x100) && (r[2] & 0xffff)) {
         memcpy(dma_mem(r[1]), ipu.out[ipu.out_head], 16);
         ipu.out_head = (ipu.out_head + 1) % OUT_MAX; ipu.out_qw--;
@@ -261,12 +267,13 @@ static void need_bits(int n) {
         if (ipu.in_qw == before) { ipu.wait_in = 1; ipu.wait_qw = ipu.in_qw; yield(); ipu.wait_in = 0; }
     }
 }
+/* the 8 bytes at in[byte], first byte on top */
+static inline u64 load_be64(int byte) { u64 v; memcpy(&v, ipu.in + byte, 8); return __builtin_bswap64(v); }
 static u32 peek(int n) {          /* n <= 32 */
     if (n == 0) return 0;
     need_bits(n);
     int byte = ipu.bp >> 3, sh = ipu.bp & 7;
-    u64 v = 0;
-    for (int k = 0; k < 8; k++) v = v << 8 | ipu.in[byte + k];
+    u64 v = load_be64(byte);
     return (u32)((v << sh) >> (64 - n));
 }
 /* Like peek but never waits: bits past the end of the data read as 0. */
@@ -274,7 +281,8 @@ static u32 peek_avail(int n) {
     in_fill();
     int byte = ipu.bp >> 3, sh = ipu.bp & 7;
     u64 v = 0;
-    for (int k = 0; k < 8; k++) v = v << 8 | ((byte + k) < ipu.in_qw * 16 ? ipu.in[byte + k] : 0);
+    if (byte + 8 <= ipu.in_qw * 16) v = load_be64(byte);
+    else for (int k = 0; k < 8; k++) v = v << 8 | ((byte + k) < ipu.in_qw * 16 ? ipu.in[byte + k] : 0);
     return (u32)((v << sh) >> (64 - n));
 }
 static void skip(int n) {
@@ -287,6 +295,16 @@ static void skip(int n) {
     in_fill();
 }
 static u32 bits(int n) { u32 v = peek(n); skip(n); return v; }
+/* n bytes of the stream: up to the end of a quadword at once when the position is on a byte */
+static void byte_run(u8 *o, int n) {
+    if (ipu.bp & 7) { while (n--) *o++ = (u8)bits(8); return; }
+    while (n) {
+        need_bits(8);
+        int k = 16 - (ipu.bp >> 3); if (k > n) k = n;
+        memcpy(o, ipu.in + (ipu.bp >> 3), k); skip(k * 8);
+        o += k; n -= k;
+    }
+}
 static s32 sbits(int n) { return n ? (s32)(bits(n) << (32 - n)) >> (32 - n) : 0; }
 
 /* Decode one VLC; returns the value, sets *len (0 = invalid code). */
@@ -389,20 +407,30 @@ static int read_block(s32 *blk, int intra, int cc, int qs) {
 }
 
 static void idct(const s32 *in, s16 *out, int stride, int lo, int hi) {
-    double t[64];
-    for (int y = 0; y < 8; y++)
-        for (int x = 0; x < 8; x++) {
-            double s = 0;
-            for (int u = 0; u < 8; u++) s += idct_c[x][u] * in[y * 8 + u];
-            t[y * 8 + x] = s;
+    /* 8 sums side by side, each adding its terms in the order u, v = 0..7 (the
+       rounding depends on it); a term with a zero input changes nothing */
+    double t[64]; int used = 0;
+    for (int y = 0; y < 8; y++) {
+        double s[8] = {0};
+        for (int u = 0; u < 8; u++) {
+            if (!in[y * 8 + u]) continue;
+            double c = in[y * 8 + u]; used |= 1 << y;
+            for (int x = 0; x < 8; x++) s[x] += idct_ct[u][x] * c;
         }
-    for (int x = 0; x < 8; x++)
-        for (int y = 0; y < 8; y++) {
-            double s = 0;
-            for (int v = 0; v < 8; v++) s += idct_c[y][v] * t[v * 8 + x];
-            int r = (int)floor(s + 0.5);
+        memcpy(t + y * 8, s, sizeof s);
+    }
+    for (int y = 0; y < 8; y++) {
+        double s[8] = {0};
+        for (int v = 0; v < 8; v++) {
+            if (!(used >> v & 1)) continue;
+            double c = idct_ct[v][y];
+            for (int x = 0; x < 8; x++) s[x] += c * t[v * 8 + x];
+        }
+        for (int x = 0; x < 8; x++) {
+            double f = s[x] + 0.5; int r = (int)f; r -= f < r;      /* floor */
             out[y * stride + x] = (s16)(r < lo ? lo : r > hi ? hi : r);
         }
+    }
 }
 
 /* One macroblock of blocks into a RAW16 macroblock (Y 16x16, Cb 8x8, Cr 8x8). */
@@ -432,18 +460,40 @@ static u8 clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 static void csc_mb(const u8 *y, const u8 *cb, const u8 *cr, int rgb16, int dither) {
     static const int dith[4][4] = { {-4,0,-3,1}, {2,-2,3,-1}, {-3,1,-4,0}, {3,-1,2,-2} };
     u32 rgba[256];
-    for (int py = 0; py < 16; py++)
-        for (int px = 0; px < 16; px++) {
-            int Y = y[py * 16 + px] - 16, U = cb[(py >> 1) * 8 + (px >> 1)] - 128, V = cr[(py >> 1) * 8 + (px >> 1)] - 128;
-            int r = (298 * Y + 409 * V + 128) >> 8;
-            int g = (298 * Y - 100 * U - 208 * V + 128) >> 8;
-            int b = (298 * Y + 516 * U + 128) >> 8;
-            if (rgb16 && dither) { int d = dith[py & 3][px & 3]; r += d; g += d; b += d; }
-            u8 R = clamp8(r), G = clamp8(g), B = clamp8(b), A = 0x80;
-            if (R < ipu.th0 && G < ipu.th0 && B < ipu.th0) R = G = B = A = 0;
-            else if (R < ipu.th1 && G < ipu.th1 && B < ipu.th1) A = 0x40;
-            rgba[py * 16 + px] = R | G << 8 | B << 16 | (u32)A << 24;
+    const __m128i zero = _mm_setzero_si128(), k128 = _mm_set1_epi16(128);
+    const __m128i kr = _mm_set1_epi32((409 << 16) | 298), kb = _mm_set1_epi32((516 << 16) | 298);      /* pairs (Y, V) and (Y, U) */
+    const __m128i kg = _mm_set1_epi32((int)((u32)-100 << 16 | 298)), kg2 = _mm_set1_epi32((128 << 16) | (u16)-208);   /* (Y, U) and (V, 1) */
+    const __m128i one = _mm_set1_epi16(1), t0 = _mm_set1_epi16((short)ipu.th0), t1 = _mm_set1_epi16((short)ipu.th1);
+    const __m128i round = _mm_set1_epi32(128);
+    for (int py = 0; py < 16; py++) {
+        __m128i u8s = _mm_loadl_epi64((const void *)(cb + (py >> 1) * 8)), v8s = _mm_loadl_epi64((const void *)(cr + (py >> 1) * 8));
+        __m128i yy = _mm_loadu_si128((const void *)(y + py * 16));
+        u8s = _mm_unpacklo_epi8(u8s, u8s); v8s = _mm_unpacklo_epi8(v8s, v8s);      /* one chroma value for two pixels */
+        const int *dr = dith[py & 3];
+        __m128i d = rgb16 && dither ? _mm_setr_epi16(dr[0], dr[1], dr[2], dr[3], dr[0], dr[1], dr[2], dr[3]) : zero;
+        for (int h = 0; h < 2; h++) {            /* 8 pixels at a time */
+            __m128i Y = _mm_sub_epi16(h ? _mm_unpackhi_epi8(yy, zero) : _mm_unpacklo_epi8(yy, zero), _mm_set1_epi16(16));
+            __m128i U = _mm_sub_epi16(h ? _mm_unpackhi_epi8(u8s, zero) : _mm_unpacklo_epi8(u8s, zero), k128);
+            __m128i V = _mm_sub_epi16(h ? _mm_unpackhi_epi8(v8s, zero) : _mm_unpacklo_epi8(v8s, zero), k128);
+#define SUM(a, b, k, add) _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(_mm_unpack##a##_epi16(Y, b), k), add), 8)
+#define G2(a) _mm_madd_epi16(_mm_unpack##a##_epi16(V, one), kg2)
+            __m128i r = _mm_packs_epi32(SUM(lo, V, kr, round), SUM(hi, V, kr, round));
+            __m128i g = _mm_packs_epi32(SUM(lo, U, kg, G2(lo)), SUM(hi, U, kg, G2(hi)));
+            __m128i b = _mm_packs_epi32(SUM(lo, U, kb, round), SUM(hi, U, kb, round));
+#undef SUM
+#undef G2
+#define CLAMP(x) _mm_min_epi16(_mm_max_epi16(_mm_add_epi16(x, d), zero), _mm_set1_epi16(255))
+            r = CLAMP(r); g = CLAMP(g); b = CLAMP(b);
+#undef CLAMP
+            __m128i m = _mm_max_epi16(_mm_max_epi16(r, g), b);      /* all three below a threshold = the largest is */
+            __m128i a = _mm_sub_epi16(_mm_set1_epi16(0x80), _mm_and_si128(_mm_cmplt_epi16(m, t1), _mm_set1_epi16(0x40)));
+            __m128i rg = _mm_or_si128(r, _mm_slli_epi16(g, 8)), ba = _mm_or_si128(b, _mm_slli_epi16(a, 8));
+            __m128i clear = _mm_cmplt_epi16(m, t0);
+            rg = _mm_andnot_si128(clear, rg); ba = _mm_andnot_si128(clear, ba);
+            _mm_storeu_si128((__m128i *)(rgba + py * 16 + h * 8), _mm_unpacklo_epi16(rg, ba));
+            _mm_storeu_si128((__m128i *)(rgba + py * 16 + h * 8 + 4), _mm_unpackhi_epi16(rg, ba));
         }
+    }
     if (!rgb16) { out_bytes((const u8 *)rgba, 1024); return; }
     u16 o[256];
     for (int k = 0; k < 256; k++) {
@@ -563,7 +613,7 @@ static void cmd_csc(u32 c) {
     static u8 pic[2048 * 384];
     for (int m = 0; m < n; m++) {
         u8 raw[384];
-        for (int k = 0; k < 384; k++) raw[k] = (u8)bits(8);
+        byte_run(raw, 384);
         memcpy(pic + m * 384, raw, 384);
         csc_mb(raw, raw + 256, raw + 320, ofm, dte);
     }

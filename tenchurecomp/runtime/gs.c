@@ -233,8 +233,23 @@ static void xfer_data(const u8 *p, u32 bytes) {
         return;
     }
     /* 24/16/8/4 bits: unpack up to the end of the row, then write the row at once */
-    u32 tmp[2048], n = 0, mask = (u32)((1ull << bpp) - 1);
-    for (u32 i = 0; i < bytes && xfer.active; i++) {
+    u32 tmp[2048], n = 0, mask = (u32)((1ull << bpp) - 1), i = 0;
+    while (bpp != 24 && !xfer.nbits && xfer.active) {        /* whole bytes of 16/8/4-bit pixels, a row at a time */
+        u32 run = xfer.x < xfer.w ? xfer.w - xfer.x : 1, left = (u32)((u64)(bytes - i) * 8 / bpp);
+        if (run > left) run = left;
+        if (run > 2048) run = 2048;
+        if (bpp == 4) run &= ~1u;                            /* a row that ends inside a byte: below */
+        if (!run) break;
+        const u8 *q = p + i;
+        if (bpp == 16) for (u32 k = 0; k < run; k++) tmp[k] = q[2 * k] | (u32)q[2 * k + 1] << 8;
+        else if (bpp == 8) for (u32 k = 0; k < run; k++) tmp[k] = q[k];
+        else for (u32 k = 0; k < run; k += 2) { tmp[k] = q[k >> 1] & 15; tmp[k + 1] = q[k >> 1] >> 4; }
+        i += run * bpp / 8;
+        gs_write_row(xfer.psm, xfer.bp, xfer.bw, (xfer.sx + xfer.x) & 2047, (xfer.sy + xfer.y) & 2047, run, tmp);
+        n_xfer_px += run; xfer.x += run;
+        if (xfer.x >= xfer.w) { xfer.x = 0; if (++xfer.y >= xfer.h) xfer_done(); }
+    }
+    for (; i < bytes && xfer.active; i++) {
         xfer.bits |= (u64)p[i] << xfer.nbits; xfer.nbits += 8;
         while (xfer.nbits >= bpp && xfer.active) {
             tmp[n++] = (u32)xfer.bits & mask;
@@ -701,10 +716,12 @@ void gif_transfer(const u8 *p, u32 nqw, int path) {
                 if (++g->reg >= g->nreg) { g->reg = 0; if (++g->loop >= g->nloop) g->active = 0; }
             }
             break;
-        default:  /* IMAGE */
-            xfer_data(p, 16);
-            if (++g->loop >= g->nloop) g->active = 0;
-            break;
+        default: {  /* IMAGE: all the data at hand in one call (16 bytes a call was a quarter of the GS stage) */
+            u32 k = g->nloop - g->loop; if (k > nqw - i) k = nqw - i;
+            xfer_data(p, k * 16);
+            i += k - 1; p += (k - 1) * 16;
+            g->loop += k; if (g->loop >= g->nloop) g->active = 0;
+            break; }
         }
     }
 }

@@ -430,3 +430,13 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
 - The extra row is below the picture and black (`gsgl_extra_row`); it can lie on a monitor below. F12 leaves it out.
 - F11 / Alt+Enter: a window, and back to the last of Fullscreen and Borderless. Big Picture still forces `fullscreen=1`.
 - Checked: OpenGL, 8 frames identical to Fullscreen; Vulkan, the still pixels of the title screen identical.
+
+## Speed on slow PCs (2026-12-23, report 228619)
+
+- A slow laptop (Iris 6100) spent 13 ms of main game work a frame. Fewer cores are not the cause: one thread is.
+- `gs.c`: IMAGE data goes to `xfer_data` in one call, not 16 bytes a call, and 16/8/4-bit pixels a row at a time.
+- `ipu.c`: the FIFO is refilled only when there is something to do, 8 bytes are loaded at once, CSC input is copied by
+  quadword, the IDCT does 8 sums side by side (same order of terms, so the same rounding), the colour conversion is SSE2.
+- Measured (7800X3D, OpenGL 1x, no limit): intro 5.9 -> 4.1 ms a frame; level 1 on 2 cores 7.2 -> 5.0 s for 800 frames.
+- Checked: old and new code give the same bytes and registers on random data; 190 game frames identical to v0.1.8.
+- Next costs: `kernel.c` `pick()` and the yield syscall (19% of the intro's EE thread), `vif.c` (24% of the VU stage).
