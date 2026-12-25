@@ -141,11 +141,10 @@ Tools: Git Bash, Python 3, and clang (llvm-mingw).
 2. Take `SYSTEM.CNF`, `SLUS_211.29` and `IOPRP300.IMG` from the image into `disc\`.
 3. Cut out the IOP modules: `python -I tools/irxextract.py ../disc/SLUS_211.29 ../disc/irx` (from `tenchurecomp\`).
 4. Recompile the sound driver: `python -I tools/recomp_iop.py ../disc/irx/K2SOUNDDRIVER.IRX k2snd 80000 gen_iop`.
-5. Recompile the game: `sh regen.sh`. The VU1 programs come from the disc too
-   (`vu_recipe.json`; `launcher/ps2launcher.py` shows how).
+5. Recompile the game and its VU programs: `sh regen.sh`.
 6. Build: `EXE=build/tenchu.exe sh build.sh`.
-   After updating an older checkout to v0.1.3, run `sh regen.sh` first: with the
-   old generated code the game builds, but mouse look does nothing.
+   After updating an older checkout, run `sh regen.sh` first: old generated
+   code does not fit the new runtime.
 7. Run: `build/tenchu.exe ../disc`.
 
 `launcher/` holds the RecompLauncher program (it does all of the above from the
