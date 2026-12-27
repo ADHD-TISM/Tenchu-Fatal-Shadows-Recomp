@@ -110,9 +110,24 @@ static inline float fpu_fix(float x) {
     return v.f;
 }
 static inline float fpu_in(float x) { return fpu_fix(x); }
-static inline float fpu_add(float a, float b) { return fpu_fix(fpu_in(a) + fpu_in(b)); }
-static inline float fpu_sub(float a, float b) { return fpu_fix(fpu_in(a) - fpu_in(b)); }
-static inline float fpu_mul(float a, float b) { return fpu_fix(fpu_in(a) * fpu_in(b)); }
+/* the PS2 cuts the extra bits off in add, sub and mul (divide and square root round to nearest). It decides when an
+   animation ends: its clock is n * 0.01f, 335.99997 there and 336 when rounded, and the clock is compared with 336 */
+static inline float fpu_cut(double x) {
+    u64 u; memcpy(&u, &x, 8);
+    u &= (u & 0x7ff0000000000000ull) < 0x3810000000000000ull ? 1ull << 63 : ~0x1fffffffull;   /* under 2^-126: zero */
+    memcpy(&x, &u, 8); return fpu_fix((float)x);
+}
+/* before an add or sub the PS2 shifts the smaller number down to the larger and keeps 1 bit under its last one */
+static inline u32 fpu_align(u32 a, u32 b) {   /* a as it takes part in a + b */
+    s32 d = (s32)(b >> 23 & 255) - (s32)(a >> 23 & 255);
+    return d < 2 ? a : a & (d > 24 ? 0x80000000u : ~0u << (d - 1));
+}
+static inline float fpu_add(float a, float b) {
+    fr x, y, p, q; x.f = fpu_in(a); y.f = fpu_in(b); p.u = fpu_align(x.u, y.u); q.u = fpu_align(y.u, x.u);
+    return fpu_cut((double)p.f + q.f);
+}
+static inline float fpu_sub(float a, float b) { return fpu_add(a, -b); }
+static inline float fpu_mul(float a, float b) { return fpu_cut((double)fpu_in(a) * fpu_in(b)); }
 static inline float fpu_div(float a, float b) {
     a = fpu_in(a); b = fpu_in(b);
     if (b == 0.0f) { fr r; fr x, y; x.f = a; y.f = b; r.u = ((x.u ^ y.u) & 0x80000000u) | 0x7f7fffffu; return r.f; }

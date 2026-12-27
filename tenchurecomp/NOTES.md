@@ -279,6 +279,9 @@ The screen then shows "TENCHU FATAL SHADOWS / Loading" and never moves on
 - The tutorial menu had plain red areas at both sides in wide pictures: a level runs hidden behind it, so VU1 runs and
   the picture went wide. Now 4:3 like the other menus (main.c ws_sync). The u16 at 0x0068a068 is the tutorial's state: 1 menu,
   2 pages, 4 lesson, 8 leaving (stays set). Do not use gp 0x00477904 (9) for it: mission cutscenes set it too (fn 0x00177550).
+- Thin line at the right and bottom edges of movies with `scaled` (fixed 2026-12-26): the movie is 640 of its texture's 768
+  texels, and smoothing at 4x read texel 640, old memory. gs_gl.c picture_clamp limits a picture that fills the screen
+  exactly to the texels the console reads. `native` never had it.
 
 ## Text in wide pictures (2026-12-22)
 
@@ -480,3 +483,13 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
 - VU0 (db16f92f325e41a6, 264 pairs, started by VCALLMS on the EE thread) is compiled too. It keeps all flag
   updates: the EE can read them. The interpreter stays as the fallback, and for VU_INTERP.
 - Check without the game: tools/vutest.c (build line in the file). With the game: VU_CHECK=1 covers VU0 and VU1.
+
+## Float results are cut, not rounded (2026-12-25)
+- The PS2 FPU drops the extra bits of add, sub and mul (one guard bit in add and sub); divide and square root round to nearest.
+  ee.h fpu_cut and fpu_align do the same. Before, all rounded to nearest.
+- It shows in the animation clock (fn 0x142ce0, object +0x44): n * 0.01f, 335.99997 on a PS2 and 336 when rounded, compared
+  with the length. Rounded, the stealth kill "Crossed Blades" ended 59 frames early; the kill camera (fn 0x221700) follows
+  the animation's root (+0xb0), which then jumped 124 units, past Rin, for the last second.
+- The kill camera picks its shots at random (weights, then a wall test), so two kills differ. PCSX2 is the reference:
+  the root moves 394 frames after the kill starts and the camera ends 3 frames later. No kill here jumps now.
+- VU0 and VU1 code still rounds to nearest (the hardware cuts there too); no fault known from it.

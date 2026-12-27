@@ -1725,6 +1725,23 @@ static void rects_to_pixels(gs_vertex *v, u32 n) {   /* corners to whole GS pixe
         }
     }
 }
+/* Smoothing at a higher scale reads past the last texel the console reads: a movie (640 of its texture's 768 texels) had
+   old memory as a thin line at the right and bottom edges. So a picture that fills the screen exactly gets a region clamp to
+   the console's own texels: pixel i samples at u0 + i * du, bilinear, so up to half a texel around the first and last. */
+static void clamp_axis(float a, float b, float pixels, u32 size, u32 *mode, u32 *lo, u32 *hi) {   /* a, b: texels at the near and far edge */
+    float first = a - 0.5f, last = b - (b - a) / pixels + 0.5f;
+    if (*mode >= 2 || !(b > a && first >= 0 && last <= (float)size)) return;   /* own region, flipped, or reads across the texture's edge */
+    *mode = 2; *lo = (u32)first; *hi = (u32)ceilf(last) - 1;
+}
+static void picture_clamp(gs_draw_state *st, const gs_vertex *v) {   /* v: one flat rectangle, 6 vertices */
+    int p = 0, q = 0;   /* the near and the far corner */
+    for (int i = 1; i < 6; i++) { if (v[i].x + v[i].y < v[p].x + v[p].y) p = i; if (v[i].x + v[i].y > v[q].x + v[q].y) q = i; }
+    for (int i = 0; i < 6; i++)   /* s goes with x and t with y only */
+        if (v[i].s != (v[i].x == v[p].x ? v[p].s : v[q].s) || v[i].t != (v[i].y == v[p].y ? v[p].t : v[q].t)) return;
+    float ks = st->fst ? 1.0f : (float)(1u << st->tw), kt = st->fst ? 1.0f : (float)(1u << st->th);
+    clamp_axis(v[p].s * ks, v[q].s * ks, v[q].x - v[p].x, 1u << st->tw, &st->wms, &st->minu, &st->maxu);
+    clamp_axis(v[p].t * kt, v[q].t * kt, v[q].y - v[p].y, 1u << st->th, &st->wmt, &st->minv, &st->maxv);
+}
 /* the triangles [0, nt) of v as runs in which no two overlap (shared edges do not count): cut[] gets each run's
    first triangle, the count is returned. A grid of 16-pixel cells, stamped per run, finds the candidates. */
 static int tri_overlap(const gs_vertex *p, const gs_vertex *q) {
@@ -1939,7 +1956,11 @@ static void gsgl_flush_(void) {
                 dev_copy_rect(t->tex, 0, 0, fb_tex, 0, 0, w, (int)(t->hmax * S)); n_selfcopy++;
                 tex = fb_tex;
             }
-        } else tex = skip0 ? dummy_tex() : texture_from_memory(&st);
+        } else {
+            tex = skip0 ? dummy_tex() : texture_from_memory(&st);
+            if (S > 1 && g_cfg.scaled_2d && st.prim == 2 && n == 6 && st.mmag && !st.mxl && xmin == (float)st.scx0 && xmax == (float)st.scx1 + 1 &&
+                ymin == (float)st.scy0 && ymax == (float)st.scy1 + 1 && flat_rects(vb, n)) picture_clamp(&st, vb);
+        }
         /* GS mipmapping: levels 1..MXL from MIPTBP1/2, halving in size */
         for (u32 k = 1; k <= mxl_use; k++) {
             gs_draw_state m = st;
