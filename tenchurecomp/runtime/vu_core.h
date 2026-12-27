@@ -205,7 +205,7 @@ AI void upper(vu_t *v, u32 w, upres *o, int cl) {
         case 0x2b: R = _mm_max_ps(S, T); flags = 0; break;
         case 0x2c: R = _mm_sub_ps(S, T); break;
         case 0x2d: R = MSUB(S, T); break;
-        case 0x2e: R = MSUB(YZX(S), ZXY(T)); o->dest = dest = 14; break;   /* OPMSUB: w is not written */
+        case 0x2e: R = MSUB(YZX(S), ZXY(T)); o->dest = 14; break;   /* OPMSUB: w is not written */
         case 0x2f: R = _mm_min_ps(S, T); flags = 0; break;
         default: o->kind = 0; { static int once; if (!once++) LOG("vu: unknown upper %08x\n", w); } return;
         }
@@ -258,7 +258,7 @@ AI void upper(vu_t *v, u32 w, upres *o, int cl) {
     case 0x2a: R = _mm_mul_ps(S, T); break;
     case 0x2c: R = _mm_sub_ps(S, T); break;
     case 0x2d: R = MSUB(S, T); break;
-    case 0x2e: R = _mm_mul_ps(YZX(S), ZXY(T)); o->dest = dest = 14; break;   /* OPMULA */
+    case 0x2e: R = _mm_mul_ps(YZX(S), ZXY(T)); o->dest = 14; break;   /* OPMULA */
     case 0x2f: o->kind = 0; return;   /* NOP */
     default: o->kind = 0; { static int once; if (!once++) LOG("vu: unknown upper %08x\n", w); } return;
     }

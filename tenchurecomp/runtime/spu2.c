@@ -500,7 +500,7 @@ static DWORD WINAPI audio_thread(void *p) {
             u32 n = !primed ? 0 : avail < WBUF ? avail : WBUF;
             if (n < MINF) {
                 if (pending >= 2) break;                       /* still playing: wait for more */
-                memset(wbuf[k], 0, MINF * 4); n = 0;           /* about to run dry: a little silence */
+                memset(wbuf[k], 0, MINF * 4);           /* about to run dry: a little silence */
                 hdr[k].dwBufferLength = MINF * 4;
                 extern volatile int g_menu_open;
                 if (primed && g_frame > 120 && !g_menu_open) { n_spu_underruns++; if (n_spu_underruns <= 60) LOG("spu2: underrun at frame %llu\n", (unsigned long long)g_frame); }

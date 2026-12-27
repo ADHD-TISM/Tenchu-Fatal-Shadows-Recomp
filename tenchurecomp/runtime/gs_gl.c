@@ -1391,8 +1391,9 @@ static void gl_dev_put_rgba(dtex t, int tw, int th, int dx, int dy, int dw, int 
 }
 static void gl_dev_copy_rect(dtex src, int sx, int sy, dtex dst, int dx, int dy, int w, int h) {
     /* both looked up first: fbo_for binds GL_FRAMEBUFFER (read and draw) when it makes a new one */
-    GLuint rf = fbo_for(src, 0), df = fbo_for(dst, 0);
-    rf = fbo_for(src, 0);   /* making dst's may have evicted src's (cache full, src the oldest) */
+    fbo_for(src, 0);
+    GLuint df = fbo_for(dst, 0);
+    GLuint rf = fbo_for(src, 0);   /* again: making dst's may have evicted src's (cache full, src the oldest) */
     glBindFramebuffer(GL_READ_FRAMEBUFFER, rf);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, df);
     cglDisable(GL_SCISSOR_TEST); cglColorMask(1, 1, 1, 1);

@@ -33,6 +33,7 @@ static void img_open(void) {
 
 /* read `count` sectors at `lsn` into host memory; missing sectors read as 0 */
 void cdvd_read_host(u32 lsn, u32 count, u8 *dst) {
+    if (!count || !dst) return;   /* no sectors: dst may be NULL */
     img_open();
     if (sec_size == 2048) {
         _fseeki64(img, (long long)lsn * 2048, SEEK_SET);
@@ -96,7 +97,7 @@ int cdvd_find(const char *path, u32 *lsn, u32 *size) {
         while (*p && *p != '\\' && *p != '/' && n < 63) part[n++] = (char)toupper((unsigned char)*p++);
         part[n] = 0;
         int last = !*p;
-        if (last && !strchr(part, ';') && n < 61) { strcat(part, ";1"); n += 2; }
+        if (last && !strchr(part, ';') && n < 61) strcat(part, ";1");
         int found = 0;
         for (u32 s = 0; s < (ds + 2047) / 2048 && !found; s++) {
             cdvd_read_host(dl + s, 1, sec);

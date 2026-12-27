@@ -16,6 +16,8 @@
 /tenchurecomp/*
 !/tenchurecomp/NOTES.md
 !/tenchurecomp/build.sh
+!/tenchurecomp/lint.sh
+!/tenchurecomp/.clang-tidy
 !/tenchurecomp/THIRD_PARTY_LICENSES.txt
 !/tenchurecomp/build_trace.sh
 !/tenchurecomp/regen.sh

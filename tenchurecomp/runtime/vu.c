@@ -461,7 +461,9 @@ static u32 *bench_real; static int bench_n;   /* pairs each captured run took fo
 static void vu_bench(vu_t *v, u32 pc) {
     static int init, cap, n; static u64 at = ~0ull; static vu1_snap *st; static u32 *pcs; static void (**fns)(vu_t *, u32);
     if (!init) { init = 1; const char *e = getenv("VU_BENCH"); if (e) { at = strtoull(e, (char **)&e, 10); cap = *e == ':' ? atoi(e + 1) : 3000;
-        st = malloc(sizeof *st * cap); pcs = malloc(4 * cap); fns = malloc(sizeof *fns * cap); bench_real = calloc(cap + 1, 4); } }
+        if (cap < 1 || cap > 100000) cap = 3000;
+        st = malloc(sizeof *st * cap); pcs = malloc(4 * cap); fns = malloc(sizeof *fns * cap); bench_real = calloc(cap + 1, 4);   /* NOLINT(clang-analyzer-optin.taint.TaintedAlloc): cap is bounded above */
+        if (!st || !pcs || !fns || !bench_real) { LOG("vu: out of memory for VU_BENCH\n"); exit(1); } } }
     if (g_frame < at || !st) return;
     if (n < cap) { snap_take(&st[n], v); pcs[n] = pc; fns[n] = rec_fn; n++; bench_n = n; return; }
     int bad = 0; static u8 skip[100000];

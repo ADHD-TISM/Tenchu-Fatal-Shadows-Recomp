@@ -865,8 +865,8 @@ static void pipe_cache_open(const VkPhysicalDeviceProperties *pr) {
             if (sz > 32 && sz < (64 << 20) && (data = malloc((size_t)sz)) && fread(data, 1, (size_t)sz, f) == (size_t)sz) size = (size_t)sz;
             fclose(f);
             /* header: length, version 1, vendor, device, UUID (Vulkan spec, VkPipelineCacheHeaderVersionOne) */
-            const u32 *h = data; const u8 *u = (const u8 *)data + 16;
-            if (size && (h[0] < 32 || h[1] != 1 || h[2] != pr->vendorID || h[3] != pr->deviceID || memcmp(u, pr->pipelineCacheUUID, 16))) {
+            const u32 *h = data;
+            if (size && (h[0] < 32 || h[1] != 1 || h[2] != pr->vendorID || h[3] != pr->deviceID || memcmp(h + 4, pr->pipelineCacheUUID, 16))) {
                 LOG("vk: %s is for another GPU or driver: starting a new one\n", pipe_file); size = 0;
             }
         }
