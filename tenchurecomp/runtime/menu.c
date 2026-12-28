@@ -340,7 +340,7 @@ static void set_default(int i) {
     case IT_FULL: if (gsgl_is_fullscreen() != FULL_OFF) gsgl_set_fullscreen(FULL_OFF); break;
     case IT_VSYNC: g_cfg.vsync = 1; gsgl_recheck_vsync(); break;
     case IT_MONITOR: g_cfg.monitor[0] = 0; break;
-    case IT_SCALE: gsgl_request_scale(gsgl_scale_max() < 2 ? 1 : 2); break;
+    case IT_SCALE: gsgl_request_scale(2); break;
     case IT_2D: g_cfg.scaled_2d = 1; break;
     case IT_VOLUME: g_spu_volume = 100; break;
     case IT_PAD: g_cfg.gamepad = 1; break;
@@ -916,9 +916,10 @@ static int mouse_act(int a) {
     if (page == 1 || page == 3) {
         int rows = rm_rows(page), col = (int)(mouse_cw - 24) / 2, c = x >= col + 24, r = (y - RM_TOP) / RM_ROW, i = c * rows + r;
         if (x < 0 || x >= 2 * col + 24 || (!c && x >= col) || y < RM_TOP || (y - RM_TOP) % RM_ROW >= RM_H || r >= rows || i >= rm_n(page)) return A_NONE;
+        int was = i == sel2;   /* only then its arrows are drawn */
         sel2 = i;
         if (back) return page == 3 && (i == KM_LOOK || i == KM_SPEED) ? A_LEFT : A_NONE;
-        return !click ? A_NONE : page == 3 && lrow == IT_N + i && on_less ? A_LEFT : A_OK;
+        return !click ? A_NONE : page == 3 && was && lrow == IT_N + i && on_less ? A_LEFT : A_OK;
     }
     if (page) return click ? A_BACK : A_NONE;   /* About */
     if (y < TOP) return A_NONE;
@@ -931,7 +932,8 @@ static int mouse_act(int a) {
     }
     int t = tab_of(sel), i = tab_first[t] + (y - TOP) / ROW, right = (int)(mouse_cw - SIDE_W(mouse_cw)) - GAP;
     if (x < RAIL + GAP || x >= right || (y - TOP) % ROW >= ROW_H || i >= tab_first[t + 1]) return A_NONE;
-    if (i != sel || on_rail) { on_rail = 0; go(i); }   /* not on every move: it would take back "Press again" */
+    int was = i == sel && !on_rail;   /* only then its arrows are drawn */
+    if (!was) { on_rail = 0; go(i); }   /* not on every move: it would take back "Press again" */
     if (back) return settable(i) ? A_LEFT : A_NONE;   /* Left on another row would go to the section signs */
     if (!click) return A_NONE;
     if (i == IT_VOLUME && x >= right - 18 - BAR_X - 6 && x < right - 18 - BAR_X + BAR_W + 6) {   /* on the bar: that volume, in tens */
@@ -939,7 +941,7 @@ static int mouse_act(int a) {
         if (v != g_spu_volume) { g_spu_volume = v; dirty[i] = 1; }
         return A_NONE;
     }
-    return settable(i) && !is_switch(i) && lrow == i && on_less ? A_LEFT : A_OK;
+    return settable(i) && !is_switch(i) && was && lrow == i && on_less ? A_LEFT : A_OK;
 }
 
 /* capture: wait until nothing is held, then take the first input pressed (8 s at most) */

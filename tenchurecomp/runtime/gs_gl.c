@@ -2478,8 +2478,8 @@ static dtex menu_texture(int cw, int ch) {
     static dtex mt; static int mver = -1, mw, mh;
     int w, h; menu_size(cw, ch, &w, &h);
     if (!mt || w != mw || h != mh) {
-        if (mt) dev_tex_free(mt);
-        mt = dev_tex_new(w, h, DF_RGBA8); mw = w; mh = h; mver = -1;
+        dtex t = dev_tex_new(w, h, DF_RGBA8);
+        if (t) { if (mt) dev_tex_free(mt); mt = t; mw = w; mh = h; mver = -1; }   /* no memory for it: the old one, stretched */
     }
     if (mt && menu_version() != mver) {
         u32 *pix = malloc((size_t)mw * mh * 4);
