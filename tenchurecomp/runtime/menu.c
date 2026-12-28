@@ -4,13 +4,14 @@
  * The menu runs on the EE thread at a vblank (menu_vsync, from kernel.c): the
  * game does not run while it is open. Each pass presents the last frame again
  * with the overlay (gs_present_again); the GS stage (or the EE thread without
- * the graphics thread) draws it from menu_render(), a bitmap drawn with GDI.
+ * the graphics thread) draws it from menu_render(), a picture of the window's size.
  * Settings apply at once; the ones changed here are written to wrc.ini when
  * the menu closes (config_save). Keys come from the window (menu_on_key, in
  * the window procedure on this thread), pad buttons are polled. */
 #include "rt.h"
 #include "config.h"
 #include <windows.h>
+#include <math.h>
 #include <stdlib.h>
 
 /* other files */
@@ -37,13 +38,48 @@ volatile int g_menu_visible;       /* gs_gl.c: draw the overlay */
 static volatile int open_request;
 
 /* ---- items ---------------------------------------------------------------------- */
-enum { IT_RESUME, IT_HDR_DISPLAY, IT_WIDE, IT_ASPECT, IT_FILTER, IT_FULL, IT_VSYNC, IT_SCALE, IT_MONITOR, IT_2D, IT_SKIP,
-       IT_HDR_SOUND, IT_VOLUME, IT_HDR_CONTROLS, IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD1, IT_PAD2, IT_REMAP, IT_KEYS,
-       IT_HDR_CHEATS, IT_GOD, IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_EXIT, IT_N };
+/* in tab order: a tab is the rows from its first one to the next tab's */
+enum { IT_RESUME, IT_SKIP, IT_GOD, IT_RESET, IT_EXIT,
+       IT_WIDE, IT_FULL, IT_SCALE, IT_FILTER, IT_VSYNC, IT_ASPECT, IT_2D, IT_MONITOR,
+       IT_VOLUME,
+       IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD1, IT_PAD2, IT_REMAP, IT_KEYS,
+       IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_N };
+enum { TAB_GAME, TAB_DISPLAY, TAB_SOUND, TAB_CONTROLS, TAB_HELP, TAB_N };
+static const int tab_first[TAB_N + 1] = { IT_RESUME, IT_WIDE, IT_VOLUME, IT_PAD, IT_LOGS, IT_N };
+static const char *const tab_name[TAB_N] = { "Game", "Display", "Sound", "Controls", "Help" };
+static int tab_of(int i) { int t = 0; while (i >= tab_first[t + 1]) t++; return t; }
 static const char *const label[IT_N] = {
-    "Resume", "Display", "Widescreen", "Picture shape", "Filter", "Window mode", "Vsync", "3D resolution", "Monitor", "Menus and HUD", "Skip intro movie",
-    "Sound", "Volume", "Controls", "Gamepad", "Vibration", "Stick dead zone", "Player 1 pad", "Player 2 pad", "Remap controller", "Remap keyboard and mouse",
-    "Cheats", "God mode", "Open log folder", "Copy log", "About", "Exit game",
+    "Resume", "Skip intro movie", "God mode", "Reset settings", "Exit game",
+    "Widescreen", "Window mode", "3D resolution", "Filter", "Vsync", "Picture shape", "Menus and HUD", "Monitor",
+    "Volume",
+    "Gamepad", "Vibration", "Stick dead zone", "Player 1 pad", "Player 2 pad", "Remap controller", "Remap keyboard and mouse",
+    "Open log folder", "Copy log", "About",
+};
+static const char *const help[IT_N] = {
+    [IT_RESUME] = "Go back to the game.",
+    [IT_SKIP] = "The opening movie at the start of the game. The company logos always show.",
+    [IT_GOD] = "A cheat: player 1 loses no health.",
+    [IT_RESET] = "Returns the settings of all sections to their defaults. Your button and key layouts stay as they are.",
+    [IT_EXIT] = "Closes the game. Progress since your last save is lost.",
+    [IT_WIDE] = "Shows more of the 3D scene at the sides. Menus and story pages stay 4:3.",
+    [IT_FULL] = "Borderless looks like Fullscreen. Try it if switching to another program stops the game for a moment.",
+    [IT_SCALE] = "Higher is sharper and needs a faster graphics card. If the game slows down, lower this.",
+    [IT_FILTER] = "How the picture is scaled to the window.",
+    [IT_VSYNC] = "Shows frames in step with a 60 or 120 Hz screen, which stops tearing.",
+    [IT_ASPECT] = "Keep shape leaves black bars where the picture does not fit. Stretch fills the window.",
+    [IT_2D] = "At 3D resolution makes menus, text and movies clearer. Original keeps the PS2's pixels.",
+    [IT_MONITOR] = "The monitor the game opens on. A change counts from the next start.",
+    [IT_VOLUME] = "The volume of the whole game.",
+    [IT_PAD] = "Off ignores all gamepads. The keyboard always works.",
+    [IT_RUMBLE] = "The gamepad vibrates when the game asks for it.",
+    [IT_DEADZONE] = "How far a stick must move before it counts. If the character or the camera moves by itself, raise this.",
+    [IT_PAD1] = "The gamepad that controls player 1.",
+    [IT_PAD2] = "The gamepad that controls player 2. With player 1's gamepad, player 1 uses the keyboard.",
+    [IT_REMAP] = "Choose the gamepad button for each action.",
+    [IT_KEYS] = "Choose the key or mouse button for each action, and the mouse speed.",
+    [IT_LOGS] = "Opens the game's folder. tenchu.log is the log of this run.",
+    [IT_COPYLOG] = "Puts the log on the clipboard, ready to paste into a bug report.",
+    [IT_ABOUT] = "The version and the licences.",
 };
 
 /* the remap pages, 1 the gamepad and 3 the keyboard and mouse: Back, Reset, on page 3 the two mouse settings, then one
@@ -146,7 +182,6 @@ static int copy_log(void) {
     free(buf);
     return ok ? 1 : -2;
 }
-static int is_header(int i) { return i == IT_HDR_DISPLAY || i == IT_HDR_SOUND || i == IT_HDR_CONTROLS || i == IT_HDR_CHEATS; }
 static const char *const ini_key[IT_N] = {
     [IT_WIDE] = "widescreen", [IT_ASPECT] = "aspect", [IT_FILTER] = "filter", [IT_FULL] = "fullscreen",
     [IT_VSYNC] = "vsync", [IT_SCALE] = "scale", [IT_2D] = "layers_2d", [IT_VOLUME] = "volume", [IT_PAD] = "gamepad",
@@ -168,7 +203,36 @@ static int monitor_index(void) {   /* 0 Auto, 1 Primary, 2 + n a monitor by its 
     return -1;
 }
 
+static int on_rail;   /* the arrows are on the section signs at the left, not on the rows */
+static int hover = -1;   /* the section sign under the mouse, not chosen yet */
 static int sel = IT_RESUME, exit_armed, dirty[IT_N];
+static int reset_state;      /* Reset settings: 1 press again, 2 done */
+static int by_keyboard;      /* the last action came from the keyboard: the bottom line names keys, not pad buttons */
+static int settable(int i) { return ini_key[i] != 0; }
+static int is_switch(int i) { return i == IT_VSYNC || i == IT_PAD || i == IT_RUMBLE || i == IT_GOD; }
+
+/* where setting i stands among its *n choices (volume: percent of 100); -1 = none of them, *n = 0 for an action */
+static int choice(int i, int *n) {
+    switch (i) {
+    case IT_WIDE: *n = WS_COUNT; return g_cfg.widescreen;
+    case IT_ASPECT: *n = 2; return g_cfg.stretch;
+    case IT_FILTER: *n = FILTER_COUNT; return g_cfg.filter;
+    case IT_FULL: *n = FULL_COUNT; return gsgl_is_fullscreen();
+    case IT_VSYNC: *n = 2; return g_cfg.vsync;
+    case IT_SCALE: *n = gsgl_scale_max() + 1; return gsgl_scale_match() ? *n - 1 : gsgl_scale() - 1;
+    case IT_MONITOR: *n = 2 + gsgl_monitor_count(); return monitor_index();
+    case IT_2D: *n = 2; return g_cfg.scaled_2d;
+    case IT_SKIP: *n = SKIP_COUNT; return g_cfg.skip_intro;
+    case IT_VOLUME: *n = 100; return g_spu_volume;
+    case IT_PAD: *n = 2; return g_cfg.gamepad;
+    case IT_RUMBLE: *n = 2; return g_cfg.rumble;
+    case IT_GOD: *n = 2; return g_cfg.god_mode;
+    case IT_DEADZONE: *n = 9; return g_cfg.deadzone < 0 ? 0 : g_cfg.deadzone > 40 ? 8 : (g_cfg.deadzone + 4) / 5;
+    case IT_PAD1: *n = 2; return g_cfg.pad1;
+    case IT_PAD2: *n = 3; return g_cfg.pad2;
+    }
+    *n = 0; return 0;
+}
 
 static void value_text(int i, char *out, size_t n) {
     out[0] = 0;
@@ -202,7 +266,8 @@ static void value_text(int i, char *out, size_t n) {
     case IT_PAD2: snprintf(out, n, "%s", g_cfg.pad2 == 0 ? "Off" : g_cfg.pad2 == 2 ? "Player 1's gamepad" : "Other gamepad"); break;
     case IT_COPYLOG: snprintf(out, n, "%s", copylog_state == 1 ? "Copied (Ctrl+V)" : copylog_state == -1 ? "No log file found" :
                               copylog_state == -2 ? "Could not copy" : copylog_state == -3 ? "The log is empty" : ""); break;
-    case IT_EXIT: snprintf(out, n, "%s", exit_armed == 2 ? "Settings NOT saved: press again to exit" : exit_armed ? "Press again to exit" : ""); break;
+    case IT_EXIT: snprintf(out, n, "%s", exit_armed == 2 ? "Not saved: press again" : exit_armed ? "Press again to exit" : ""); break;
+    case IT_RESET: snprintf(out, n, "%s", reset_state == 2 ? "Done" : reset_state ? "Press again to reset" : ""); break;
     }
 }
 
@@ -266,16 +331,47 @@ static void change(int i, int dir) {
     dirty[i] = 1;
 }
 
-/* ---- the picture: GDI into a 32-bit bitmap ------------------------------------------- */
+/* setting i back to what a new installation has (recomplauncher.json) */
+static void set_default(int i) {
+    switch (i) {
+    case IT_WIDE: g_cfg.widescreen = WS_OFF; break;
+    case IT_ASPECT: g_cfg.stretch = 0; break;
+    case IT_FILTER: g_cfg.filter = FILTER_SMOOTH; break;
+    case IT_FULL: if (gsgl_is_fullscreen() != FULL_OFF) gsgl_set_fullscreen(FULL_OFF); break;
+    case IT_VSYNC: g_cfg.vsync = 1; gsgl_recheck_vsync(); break;
+    case IT_MONITOR: g_cfg.monitor[0] = 0; break;
+    case IT_SCALE: gsgl_request_scale(gsgl_scale_max() < 2 ? 1 : 2); break;
+    case IT_2D: g_cfg.scaled_2d = 1; break;
+    case IT_VOLUME: g_spu_volume = 100; break;
+    case IT_PAD: g_cfg.gamepad = 1; break;
+    case IT_RUMBLE: g_cfg.rumble = 1; break;
+    case IT_GOD: g_cfg.god_mode = 0; break;
+    case IT_DEADZONE: g_cfg.deadzone = -1; break;
+    case IT_SKIP: g_cfg.skip_intro = SKIP_AFTER_FIRST; break;
+    case IT_PAD1: g_cfg.pad1 = 0; break;
+    case IT_PAD2: g_cfg.pad2 = 1; break;
+    default: return;
+    }
+    dirty[i] = 1;
+}
+
+/* ---- the picture: the whole window, shapes drawn here, letters from GDI ---------------- */
 static SRWLOCK lock = SRWLOCK_INIT;
 static volatile LONG version = 1;
 static void touched(void) { InterlockedIncrement(&version); }
 int menu_version(void) { return (int)version; }
 
-#define MW 720
-#define ROW 44
-static int menu_h(void) { return 96 + IT_N * ROW + 64; }
-void menu_size(int *w, int *h) { *w = MW; *h = menu_h(); }
+/* the picture for a window of cw x ch: its own size, or that shape at 1440 lines (8192 columns) at most: a larger one
+   is scaled up and stays inside the Vulkan upload buffer */
+void menu_size(int cw, int ch, int *w, int *h) {
+    if (cw < 1) cw = 1;
+    if (ch < 1) ch = 1;
+    double k = ch > 1440 ? 1440.0 / ch : 1.0;
+    if (cw * k > 8192) k = 8192.0 / cw;
+    *w = (int)(cw * k + 0.5); *h = (int)(ch * k + 0.5);
+    if (*w < 1) *w = 1;
+    if (*h < 1) *h = 1;
+}
 
 /* the binding text of remap row i */
 static void remap_text(int i, char *out, size_t n) {
@@ -291,13 +387,16 @@ static void remap_text(int i, char *out, size_t n) {
 }
 
 /* rows / values copied under the lock: the renderer may run on the GS stage */
-typedef struct { int sel, page, sel2, capture; char val[IT_N][48]; char lab[IT_N][32]; char rm[RM_MAX][48]; } snap_t;
+typedef struct { int sel, rail, hover, page, sel2, capture, keyboard; int at[IT_N], count[IT_N]; char val[IT_N][64]; char lab[IT_N][32]; char rm[RM_MAX][48]; } snap_t;
 static snap_t snap;
 static void snapshot(void) {
     static snap_t s;
     memset(&s, 0, sizeof s);                 /* zeroed past each string: compared whole below */
-    s.sel = sel; s.page = page; s.sel2 = sel2; s.capture = capture;
-    for (int i = 0; i < IT_N; i++) { value_text(i, s.val[i], sizeof s.val[i]); snprintf(s.lab[i], sizeof s.lab[i], "%s", row_label(i)); }
+    s.sel = sel; s.rail = on_rail; s.hover = hover; s.page = page; s.sel2 = sel2; s.capture = capture; s.keyboard = by_keyboard;
+    for (int i = 0; i < IT_N; i++) {
+        value_text(i, s.val[i], sizeof s.val[i]); snprintf(s.lab[i], sizeof s.lab[i], "%s", row_label(i));
+        s.at[i] = choice(i, &s.count[i]);
+    }
     for (int i = 0; i < RM_MAX; i++) remap_text(i, s.rm[i], sizeof s.rm[i]);
     AcquireSRWLockExclusive(&lock);
     int same = !memcmp(&snap, &s, sizeof s);
@@ -313,130 +412,312 @@ static void menu_dump(const u32 *pix, int w, int h) {
     if (f) { fprintf(f, "P6\n%d %d\n255\n", w, h); for (int k = 0; k < w * h; k++) { u8 rgb[3] = { (u8)pix[k], (u8)(pix[k] >> 8), (u8)(pix[k] >> 16) }; fwrite(rgb, 1, 3, f); } fclose(f); }
 }
 
-/* pix: MW x menu_h() pixels, top row first, RGBA in memory order (alpha set) */
-void menu_render(u32 *pix) {
-    static HDC mdc; static HBITMAP bmp; static u32 *bits; static HFONT f_big, f_norm, f_bold, f_small;
-    int w = MW, h = menu_h();
-    if (!mdc) {
-        mdc = CreateCompatibleDC(NULL);
+/* Drawing: positions are in units of 1/720 of the window's height (less in a narrow window), from the corner of the
+   centred content area. A colour is an RGB() value, which is also the picture's own byte order. */
+#define C_TEXT RGB(214, 218, 226)
+#define C_DIM RGB(180, 186, 198)
+#define C_WHITE RGB(244, 245, 247)
+#define C_DARK RGB(16, 18, 24)
+#define C_OFF RGB(89, 96, 110)
+#define C_PANEL RGB(29, 34, 48)
+#define C_ACCENT RGB(238, 106, 130)      /* this game's colour */
+enum { F_TITLE, F_BODY, F_BOLD, F_SMALL, F_N };
+/* where things are, in those units: drawn and hit by the mouse from the same numbers */
+enum { TOP = 140, ROW = 56, ROW_H = 52, RAIL = 56, SIGN = 66, GAP = 24, RM_TOP = 128, RM_ROW = 36, RM_H = 34, BAR_X = 218, BAR_W = 110 };
+#define SIDE_W(cw) ((cw) >= 1000 ? 360.0f : 280.0f)
+static void layout(int w, int h, float *u, float *ox, float *oy, float *cw) {   /* units, corner, width of the content */
+    *u = (float)h / 720; if (*u > (float)w / 900) *u = (float)w / 900;
+    float vw = (float)w / *u; *cw = vw - 80 < 1120 ? vw - 80 : 1120;
+    *ox = (vw - *cw) / 2; *oy = ((float)h / *u - 720) / 2;
+}
+static volatile LONG less_at;            /* row << 16 | x of its "less" arrow, as last drawn: a click there lowers the value */
+static u32 *px; static int pw, ph;       /* the picture being drawn */
+static float unit, org_x, org_y;         /* pixels per unit; the content area's corner in units */
+static HDC tdc; static HBITMAP tbmp; static u32 *tbits; static int tw, th; static HFONT font[F_N]; static float font_unit;
+
+static void blend(u32 *d, u32 c, float cover) {
+    int a = (int)(cover * 255 + 0.5f);
+    if (a <= 0) return;
+    if (a >= 255) { *d = c | 0xff000000u; return; }
+    int keep = (int)(*d >> 24) * (255 - a) / 255, all = a + keep; u32 o = (u32)all << 24;
+    for (int s = 0; s < 24; s += 8) o |= (u32)(((int)(c >> s & 255) * a + (int)(*d >> s & 255) * keep) / all) << s;
+    *d = o;
+}
+/* a rectangle with corners of radius r, filled, or only its edge (ring units thick) */
+static void rrect(float x, float y, float w, float h, float r, float ring, u32 c) {
+    float x0 = (org_x + x) * unit, y0 = (org_y + y) * unit, hw = w * unit / 2, hh = h * unit / 2, cx = x0 + hw, cy = y0 + hh;
+    r *= unit; ring *= unit;
+    int ix0 = (int)floorf(x0) - 1, iy0 = (int)floorf(y0) - 1, ix1 = (int)ceilf(x0 + 2 * hw) + 1, iy1 = (int)ceilf(y0 + 2 * hh) + 1;
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > pw) ix1 = pw;
+    if (iy1 > ph) iy1 = ph;
+    for (int j = iy0; j < iy1; j++) for (int i = ix0; i < ix1; i++) {
+        float qx = fabsf(i + 0.5f - cx) - (hw - r), qy = fabsf(j + 0.5f - cy) - (hh - r);
+        float ax = qx > 0 ? qx : 0, ay = qy > 0 ? qy : 0, in = qx > qy ? qx : qy;
+        float d = sqrtf(ax * ax + ay * ay) + (in < 0 ? in : 0) - r;   /* distance to the edge, negative inside */
+        if (ring > 0) d = fabsf(d + ring / 2) - ring / 2;
+        blend(&px[(size_t)j * pw + i], c, d < -0.5f ? 1 : d > 0.5f ? 0 : 0.5f - d);
+    }
+}
+static void circle(float cx, float cy, float r, float ring, u32 c) { rrect(cx - r, cy - r, 2 * r, 2 * r, r, ring, c); }
+/* a line with round ends */
+static void line(float xa, float ya, float xb, float yb, float thick, u32 c) {
+    float ax = (org_x + xa) * unit, ay = (org_y + ya) * unit, bx = (org_x + xb) * unit, by = (org_y + yb) * unit, r = thick * unit / 2;
+    float vx = bx - ax, vy = by - ay, len = vx * vx + vy * vy;
+    int ix0 = (int)((ax < bx ? ax : bx) - r) - 1, iy0 = (int)((ay < by ? ay : by) - r) - 1;
+    int ix1 = (int)((ax > bx ? ax : bx) + r) + 2, iy1 = (int)((ay > by ? ay : by) + r) + 2;
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > pw) ix1 = pw;
+    if (iy1 > ph) iy1 = ph;
+    for (int j = iy0; j < iy1; j++) for (int i = ix0; i < ix1; i++) {
+        float qx = i + 0.5f - ax, qy = j + 0.5f - ay, t = len > 0 ? (qx * vx + qy * vy) / len : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t; qx -= vx * t; qy -= vy * t;
+        float d = sqrtf(qx * qx + qy * qy) - r;
+        blend(&px[(size_t)j * pw + i], c, d < -0.5f ? 1 : d > 0.5f ? 0 : 0.5f - d);
+    }
+}
+
+/* text: GDI draws it white on black into a small bitmap; its brightness is the ink. Returns the size in units */
+#define TEXT_H 240
+static int text_setup(void) {
+    int w = pw, h = (int)(TEXT_H * unit) + 1;
+    if (!tdc) { tdc = CreateCompatibleDC(NULL); if (!tdc) return 0; SetBkMode(tdc, TRANSPARENT); SetTextColor(tdc, RGB(255, 255, 255)); }
+    if (!tbits || tw != w || th != h) {
         BITMAPINFO bi = { 0 };
         bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;
         bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
-        bmp = mdc ? CreateDIBSection(mdc, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0) : NULL;
-        if (!bmp || !bits) {   /* no bitmap (out of memory): blank this time, try again next time (Codex) */
-            if (bmp) DeleteObject(bmp);
-            if (mdc) DeleteDC(mdc);
-            mdc = NULL; bmp = NULL; bits = NULL;
-            memset(pix, 0, (size_t)w * h * 4); touched(); return;   /* a new version: the renderer asks again (Codex) */
-        }
-        SelectObject(mdc, bmp);
-        f_big = CreateFontA(-40, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        f_norm = CreateFontA(-26, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        f_bold = CreateFontA(-22, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
-        f_small = CreateFontA(-20, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        u32 *bits = NULL; HBITMAP b = CreateDIBSection(tdc, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+        if (!b || !bits) { if (b) DeleteObject(b); return 0; }
+        SelectObject(tdc, b);
+        if (tbmp) DeleteObject(tbmp);
+        tbmp = b; tbits = bits; tw = w; th = h;
     }
-    if (!bits) { memset(pix, 0, (size_t)w * h * 4); return; }
+    if (font_unit != unit) {
+        static const struct { int size, weight; } f[F_N] = { { 40, FW_SEMIBOLD }, { 23, FW_NORMAL }, { 23, FW_SEMIBOLD }, { 18, FW_NORMAL } };
+        SelectObject(tdc, GetStockObject(SYSTEM_FONT));   /* a font in use cannot be deleted */
+        for (int i = 0; i < F_N; i++) {
+            if (font[i]) DeleteObject(font[i]);
+            font[i] = CreateFontA(-(int)(f[i].size * unit + 0.5f), 0, 0, 0, f[i].weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Segoe UI");
+        }
+        font_unit = unit;
+    }
+    return 1;
+}
+static float text_w(int f, const char *s) {
+    RECT r = { 0 }; SelectObject(tdc, font[f]);
+    DrawTextA(tdc, s, -1, &r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+    return r.right / unit;
+}
+static float wrap_h(int f, const char *s, float w) {
+    RECT r = { 0, 0, (int)(w * unit), 0 }; SelectObject(tdc, font[f]);
+    DrawTextA(tdc, s, -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    return r.bottom / unit;
+}
+#define ONE (DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
+static void text(int f, const char *s, float x, float y, float w, float h, UINT how, u32 c) {
+    int x0 = (int)((org_x + x) * unit + 0.5f), y0 = (int)((org_y + y) * unit + 0.5f), wd = (int)(w * unit), hd = (int)(h * unit + 0.5f);
+    if (wd > tw) wd = tw;
+    if (hd > th) hd = th;
+    if (!s[0] || wd <= 0 || hd <= 0) return;
+    for (int j = 0; j < hd; j++) memset(tbits + (size_t)j * tw, 0, (size_t)wd * 4);
+    RECT r = { 0, 0, wd, hd }; SelectObject(tdc, font[f]);
+    IntersectClipRect(tdc, 0, 0, wd, hd); DrawTextA(tdc, s, -1, &r, how | DT_NOPREFIX); SelectClipRgn(tdc, NULL);
+    GdiFlush();
+    for (int j = 0; j < hd; j++) for (int i = 0; i < wd; i++) {
+        u32 ink = tbits[(size_t)j * tw + i] >> 8 & 255; int dx = x0 + i, dy = y0 + j;
+        if (ink && dx >= 0 && dy >= 0 && dx < pw && dy < ph) blend(&px[(size_t)dy * pw + dx], c, ink / 255.0f);
+    }
+}
+
+/* the tab's sign, about 28 units wide, around cx, cy */
+static void tab_sign(int t, float cx, float cy, u32 c) {
+    switch (t) {
+    case TAB_GAME:
+        rrect(cx - 15, cy - 9, 30, 19, 8, 2.4f, c);
+        line(cx - 8, cy, cx - 2, cy, 2.2f, c); line(cx - 5, cy - 3, cx - 5, cy + 3, 2.2f, c);
+        circle(cx + 5, cy + 2, 1.8f, 0, c); circle(cx + 9, cy - 2, 1.8f, 0, c); break;
+    case TAB_DISPLAY: rrect(cx - 14, cy - 12, 28, 19, 3, 2.4f, c); line(cx, cy + 7, cx, cy + 12, 2.4f, c); line(cx - 6, cy + 12, cx + 6, cy + 12, 2.4f, c); break;
+    case TAB_SOUND:
+        for (int k = 0; k < 5; k++) { static const float len[5] = { 4, 9, 12, 7, 3 }; line(cx - 12 + 6 * k, cy - len[k], cx - 12 + 6 * k, cy + len[k], 2.8f, c); }
+        break;
+    case TAB_CONTROLS:
+        for (int k = 0; k < 3; k++) {
+            static const float knob[3] = { 5, -5, 3 }; float y = cy - 8 + 8 * k, kx = cx + knob[k];
+            line(cx - 12, y, kx - 4, y, 2.2f, c); line(kx + 4, y, cx + 12, y, 2.2f, c); circle(kx, y, 3.6f, 2, c);
+        }
+        break;
+    default: circle(cx, cy, 13, 2.4f, c); text(F_BOLD, "?", cx - 13, cy - 14, 26, 26, DT_CENTER | DT_VCENTER | DT_SINGLELINE, c); break;
+    }
+}
+
+/* one hint of the bottom line: a key cap or a pad button's sign ("X" cross, "O" circle, "^" triangle), then what it does.
+   Returns where the next one starts */
+static float hint(float x, const char *cap, const char *cap2, const char *what) {
+    float y = 655;
+    for (int k = 0; k < 2; k++, cap = cap2) {
+        if (!cap) break;
+        float cx = x + 13, cy = y + 13;
+        if (!strcmp(cap, "X") || !strcmp(cap, "O") || !strcmp(cap, "^")) {
+            circle(cx, cy, 13, 1.6f, C_DIM);
+            if (*cap == 'X') { line(cx - 4.5f, cy - 4.5f, cx + 4.5f, cy + 4.5f, 2, C_WHITE); line(cx - 4.5f, cy + 4.5f, cx + 4.5f, cy - 4.5f, 2, C_WHITE); }
+            else if (*cap == 'O') circle(cx, cy, 6, 2, C_WHITE);
+            else { line(cx, cy - 6.5f, cx - 6, cy + 4, 2, C_WHITE); line(cx, cy - 6.5f, cx + 6, cy + 4, 2, C_WHITE); line(cx - 6, cy + 4, cx + 6, cy + 4, 2, C_WHITE); }
+            x += 32;
+        } else {
+            float w = text_w(F_SMALL, cap) + 16; if (w < 26) w = 26;
+            rrect(x, y, w, 26, 6, 1.6f, C_DIM); text(F_SMALL, cap, x, y, w, 25, DT_CENTER | DT_VCENTER | DT_SINGLELINE, C_WHITE);
+            x += w + 6;
+        }
+    }
+    float w = text_w(F_SMALL, what) + 4;
+    text(F_SMALL, what, x + 2, y, w, 25, DT_SINGLELINE | DT_VCENTER, C_DIM);
+    return x + w + 24;
+}
+
+/* the right side of a setting's row: a switch, or its value between two arrows on the chosen row */
+static void row_value(const snap_t *sn, int i, float right, float y, float h, float room) {
+    int on = i == sn->sel && !sn->rail; u32 c = on ? C_DARK : C_WHITE; float cy = y + h / 2;
+    if (is_switch(i)) {
+        int yes = sn->at[i] == 1;
+        rrect(right - 46, cy - 13, 46, 26, 13, 0, yes ? C_ACCENT : C_OFF);
+        circle(yes ? right - 13 : right - 33, cy, 9, 0, RGB(255, 255, 255));
+        return;
+    }
+    if (!settable(i)) {
+        if (sn->val[i][0]) text(F_BODY, sn->val[i], right - room, y, room, h - 2, ONE | DT_RIGHT, c);
+        else if (i == IT_REMAP || i == IT_KEYS || i == IT_ABOUT) { line(right - 9, cy - 6, right - 3, cy, 2.2f, c); line(right - 3, cy, right - 9, cy + 6, 2.2f, c); }
+        return;
+    }
+    float w = text_w(F_BODY, sn->val[i]) + 2, max = room - 44;
+    if (w > max) w = max;
+    float x = right - (on ? 22 : 0) - w;
+    text(F_BODY, sn->val[i], x, y, w, h - 2, ONE | DT_RIGHT, c);
+    if (on) {
+        line(right - 9, cy - 6, right - 3, cy, 2.2f, c); line(right - 3, cy, right - 9, cy + 6, 2.2f, c);
+        x -= 22; InterlockedExchange(&less_at, i << 16 | (int)x); line(x + 9, cy - 6, x + 3, cy, 2.2f, c); line(x + 3, cy, x + 9, cy + 6, 2.2f, c);
+    }
+    if (i == IT_VOLUME) {
+        x = right - BAR_X;            /* a fixed place: the bar must not move with the number */
+        rrect(x, cy - 3, BAR_W, 6, 3, 0, C_OFF);
+        if (sn->at[i] > 0) rrect(x, cy - 3, BAR_W * sn->at[i] / 100.0f, 6, 3, 0, C_ACCENT);
+    }
+}
+
+static const char *const tab_help[TAB_N] = {
+    "Resume, cheats, resetting and leaving the game.", "The window, sharpness and shape of the picture.", "How loud the game is.",
+    "Gamepads, button layouts, keyboard and mouse.", "The log for problem reports, and the version.",
+};
+
+static void draw_main(const snap_t *sn, float cw) {
+    int s = sn->sel, t = tab_of(s); const float top = TOP, gap = GAP, rail = RAIL;
+    float side = SIDE_W(cw), rx = rail + gap, rw = cw - rx - side - gap, sx = cw - side;
+    for (int k = 0; k < TAB_N; k++) {
+        float y = top + SIGN * k;
+        if (k == t) rrect(0, y, rail, rail, 16, 0, sn->rail ? C_WHITE : C_ACCENT);
+        else if (k == sn->hover) rrect(0, y, rail, rail, 16, 0, C_OFF);
+        tab_sign(k, rail / 2, y + rail / 2, k == t ? C_DARK : k == sn->hover ? C_WHITE : C_DIM);
+    }
+    for (int i = tab_first[t]; i < tab_first[t + 1]; i++) {
+        float y = top + ROW * (float)(i - tab_first[t]), h = ROW_H; int on = i == s && !sn->rail;
+        if (on) rrect(rx, y, rw, h, 14, 0, C_WHITE);
+        float lw = text_w(on ? F_BOLD : F_BODY, sn->lab[i]) + 4;
+        text(on ? F_BOLD : F_BODY, sn->lab[i], rx + 18, y, lw, h - 2, DT_SINGLELINE | DT_VCENTER,
+             i == IT_EXIT ? on ? RGB(176, 32, 40) : RGB(255, 140, 130) : on ? C_DARK : C_TEXT);
+        row_value(sn, i, rx + rw - 18, y, h, rw - 36 - lw - 10);
+    }
+    int kb = sn->keyboard; float x;
+    if (sn->rail) {   /* what the section holds */
+        float in = side - 48, hh = wrap_h(F_SMALL, tab_help[t], in);
+        rrect(sx, top, side, 24 + 44 + 34 + hh + 24, 18, 0, C_PANEL);
+        tab_sign(t, sx + 24 + 15, top + 24 + 15, C_ACCENT);
+        text(F_BOLD, tab_name[t], sx + 24, top + 68, in, 32, ONE, C_WHITE);
+        text(F_SMALL, tab_help[t], sx + 24, top + 102, in + 1, hh + 2, DT_WORDBREAK, C_TEXT);
+        x = hint(0, "Up", "Down", "Section"); x = hint(x, "Right", NULL, "Open"); hint(x, kb ? "Esc" : "O", NULL, "Resume");
+        return;
+    }
+    /* what the chosen row does */
+    const char *v = sn->val[s]; int n = settable(s) && s != IT_VOLUME ? sn->count[s] : 0;
+    float in = side - 48, hh = wrap_h(F_SMALL, help[s], in), vh = v[0] ? wrap_h(F_BODY, v, in) + 8 : 0;
+    float nh = wrap_h(F_BOLD, sn->lab[s], in);
+    rrect(sx, top, side, 24 + 34 + 10 + nh + 6 + vh + hh + (n ? 24 : 0) + 24, 18, 0, C_PANEL);
+    float y = top + 24;
+    tab_sign(t, sx + 24 + 15, y + 15, C_ACCENT); y += 44;
+    text(F_BOLD, sn->lab[s], sx + 24, y, in + 1, nh + 2, DT_WORDBREAK, C_WHITE); y += nh + 6;
+    if (v[0]) { text(F_BODY, v, sx + 24, y, in + 1, vh, DT_WORDBREAK, C_ACCENT); y += vh; }
+    text(F_SMALL, help[s], sx + 24, y, in + 1, hh + 2, DT_WORDBREAK, C_TEXT); y += hh + 18;
+    float pip = n ? (in - 6 * (float)(n - 1)) / (float)n : 0; if (pip > 26) pip = 26;
+    for (int k = 0; k < n; k++) rrect(sx + 24 + (pip + 6) * (float)k, y, pip, 5, 2.5f, 0, k == sn->at[s] ? C_ACCENT : C_OFF);
+
+    x = hint(0, kb ? "Q" : "L1", kb ? "E" : "R1", "Section");
+    x = hint(x, kb ? "Enter" : "X", NULL, "Select");
+    x = hint(x, kb ? "Esc" : "O", NULL, "Resume");
+    if (settable(s)) x = hint(x, kb ? "Del" : "^", NULL, "Default");
+    if (!settable(s) || s == tab_first[t]) hint(x, settable(s) ? "Up" : "Left", NULL, "Sections");
+}
+
+/* the remap pages, two columns: the action on the left of each, its button on the right */
+static void draw_remap(const snap_t *sn, float cw) {
+    int first = rm_first(sn->page), rows = rm_rows(sn->page), n = rm_n(sn->page); float col = (cw - 24) / 2;
+    for (int i = 0; i < n; i++) {
+        int right = i / rows; float x = (float)right * (col + 24), y = RM_TOP + RM_ROW * (float)(i % rows); int on = i == sn->sel2;
+        if (on) rrect(x, y, col, RM_H, 10, 0, C_WHITE);
+        const char *l = i == RM_BACK ? "Back" : i == RM_RESET ? "Reset to defaults" : i >= first ? cfg_action_label(i - first) :
+                        i == KM_LOOK ? "Mouse look" : "Mouse speed";
+        float lw = text_w(F_SMALL, l) + 4;
+        text(F_SMALL, l, x + 14, y, lw, 33, DT_SINGLELINE | DT_VCENTER, on ? C_DARK : i < first && i <= RM_RESET ? C_ACCENT : C_TEXT);
+        if (on && sn->page == 3 && i == KM_SPEED) {   /* arrows for the mouse, as on the main page */
+            float r = x + col - 14, cy = y + RM_H / 2, w = text_w(F_SMALL, sn->rm[i]) + 2, a = r - 22 - w - 22;
+            line(r - 9, cy - 5, r - 4, cy, 2, C_DARK); line(r - 4, cy, r - 9, cy + 5, 2, C_DARK);
+            line(a + 9, cy - 5, a + 4, cy, 2, C_DARK); line(a + 4, cy, a + 9, cy + 5, 2, C_DARK);
+            text(F_SMALL, sn->rm[i], r - 22 - w, y, w, 33, ONE | DT_RIGHT, C_DARK);
+            InterlockedExchange(&less_at, (IT_N + i) << 16 | (int)a);
+            continue;
+        }
+        text(F_SMALL, sn->rm[i], x + 14 + lw + 8, y, col - 36 - lw, 33, ONE | DT_RIGHT, on ? sn->capture ? RGB(176, 32, 40) : C_DARK : C_WHITE);
+    }
+    int kb = sn->keyboard; float x = 0;
+    if (sn->capture) {
+        const char *m = sn->page == 3 ? "Press the key or mouse button to use" : "Press the pad button, trigger or stick direction to use";
+        float w = text_w(F_SMALL, m) + 4; text(F_SMALL, m, 0, 655, w, 25, DT_SINGLELINE | DT_VCENTER, C_ACCENT);
+        hint(w + 24, "Esc", NULL, "Cancel");
+        return;
+    }
+    if (sn->page == 3 && (sn->sel2 == KM_LOOK || sn->sel2 == KM_SPEED)) { x = hint(x, "Left", "Right", "Change"); x = hint(x, kb ? "Del" : "^", NULL, "Default"); }
+    else x = hint(x, kb ? "Enter" : "X", NULL, sn->sel2 < first ? "Select" : "Rebind");
+    if (sn->sel2 >= first) x = hint(x, kb ? "Del" : "^", NULL, "Clear");
+    hint(x, kb ? "Esc" : "O", NULL, "Back");
+}
+
+/* pix: w x h pixels (menu_size), top row first, RGBA in memory order, alpha not multiplied in */
+void menu_render(u32 *pix, int w, int h) {
+    px = pix; pw = w; ph = h;
+    float cw; layout(w, h, &unit, &org_x, &org_y, &cw);
+    if (!text_setup()) { memset(pix, 0, (size_t)w * h * 4); touched(); return; }   /* out of memory: a new version, so the renderer asks again (Codex) */
+    for (size_t k = 0; k < (size_t)w * h; k++) pix[k] = RGB(11, 13, 18) | 195u << 24;   /* the game shows through, dimmed */
     static snap_t sn;
     AcquireSRWLockShared(&lock);
     sn = snap;
     ReleaseSRWLockShared(&lock);
-    int s = sn.sel; char (*val)[48] = sn.val;
-
-    RECT all = { 0, 0, w, h };
-    HBRUSH bg = CreateSolidBrush(RGB(18, 20, 26)), hi = CreateSolidBrush(RGB(40, 92, 170));
-    FillRect(mdc, &all, bg);
-    SetBkMode(mdc, TRANSPARENT);
-    SelectObject(mdc, f_big); SetTextColor(mdc, RGB(255, 255, 255));
-    RECT t = { 32, 24, w - 32, 80 };
-    DrawTextA(mdc, sn.page == 1 ? "Remap controller" : sn.page == 3 ? "Remap keyboard and mouse" : sn.page == 2 ? "About" : "Paused", -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    text(F_SMALL, "Tenchu: Fatal Shadows", 0, 36, 500, 26, ONE, C_DIM);
+    text(F_TITLE, sn.page == 1 ? "Remap controller" : sn.page == 3 ? "Remap keyboard and mouse" : sn.page == 2 ? "About" : tab_name[tab_of(sn.sel)],
+         0, 60, cw - 120, 56, ONE, C_WHITE);
+    float px0 = cw - text_w(F_SMALL, "Paused") - 4;
+    text(F_SMALL, "Paused", px0, 36, cw - px0, 26, ONE, C_DIM);
+    line(px0 - 18, 44, px0 - 18, 55, 3, C_DIM); line(px0 - 11, 44, px0 - 11, 55, 3, C_DIM);
     if (sn.page == 2) {
-        SelectObject(mdc, f_small); SetTextColor(mdc, RGB(235, 235, 235));
         char ver[64]; snprintf(ver, sizeof ver, "Version: %s", app_version());
-        for (int i = -1; i < (int)(sizeof about / sizeof about[0]); i++) {
-            int y = 96 + (i + 1) * 36;
-            RECT r = { 32, y, w - 32, y + 32 };
-            DrawTextA(mdc, i < 0 ? ver : about[i], -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        }
-        SetTextColor(mdc, RGB(150, 155, 165));
-        RECT fr = { 32, h - 56, w - 32, h - 16 };
-        DrawTextA(mdc, "Enter/Cross or Esc/Circle: back", -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        DeleteObject(bg); DeleteObject(hi);
-        GdiFlush();
-        for (int k = 0; k < w * h; k++) {
-            u32 c = bits[k];
-            pix[k] = ((c >> 16) & 0xff) | (c & 0xff00) | ((c & 0xff) << 16) | (232u << 24);
-        }
-        menu_dump(pix, w, h);
-        return;
-    }
-    if (sn.page) {   /* two columns: the action on the left of each, its button on the right */
-        int cw = (w - 40) / 2, first = rm_first(sn.page), rows = rm_rows(sn.page), n = rm_n(sn.page);
-        for (int i = 0; i < n; i++) {
-            int x0 = 20 + (i / rows) * cw, y = 96 + (i % rows) * ROW;
-            RECT r = { x0, y, x0 + cw - 8, y + ROW - 4 };
-            if (i == sn.sel2) FillRect(mdc, &r, hi);
-            SelectObject(mdc, f_small);
-            SetTextColor(mdc, i < first ? RGB(120, 170, 235) : RGB(235, 235, 235));
-            RECT lr = { x0 + 12, y, x0 + cw - 20, y + ROW - 4 };
-            DrawTextA(mdc, i == RM_BACK ? "Back" : i == RM_RESET ? "Reset to defaults" :
-                      i >= first ? cfg_action_label(i - first) : i == KM_LOOK ? "Mouse look" : "Mouse speed",
-                      -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            SetTextColor(mdc, sn.capture && i == sn.sel2 ? RGB(255, 220, 120) : RGB(255, 255, 255));
-            DrawTextA(mdc, sn.rm[i], -1, &lr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        }
-        SelectObject(mdc, f_small); SetTextColor(mdc, RGB(150, 155, 165));
-        RECT fr = { 32, h - 56, w - 32, h - 16 };
-        DrawTextA(mdc, sn.capture ? sn.page == 3 ? "Press the key or mouse button to use    Esc: cancel"
-                                                : "Press the pad button, trigger or stick direction to use    Esc: cancel"
-                                  : sn.page == 3 && (sn.sel2 == KM_LOOK || sn.sel2 == KM_SPEED) ? "Left/Right: change    Esc/Circle: back"
-                                  : "Enter/Cross: rebind    Triangle/Delete: clear    Esc/Circle: back", -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        DeleteObject(bg); DeleteObject(hi);
-        GdiFlush();
-        for (int k = 0; k < w * h; k++) {
-            u32 c = bits[k];
-            pix[k] = ((c >> 16) & 0xff) | (c & 0xff00) | ((c & 0xff) << 16) | (232u << 24);
-        }
-        menu_dump(pix, w, h);
-        return;
-    }
-    for (int i = 0; i < IT_N; i++) {
-        int y = 96 + i * ROW;
-        RECT r = { 20, y, w - 20, y + ROW - 4 };
-        if (is_header(i)) {
-            SelectObject(mdc, f_bold); SetTextColor(mdc, RGB(120, 170, 235));
-            RECT hr = { 32, y + 10, w - 32, y + ROW };
-            DrawTextA(mdc, label[i], -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            continue;
-        }
-        if (i == s) FillRect(mdc, &r, hi);
-        SelectObject(mdc, f_norm);
-        SetTextColor(mdc, i == IT_EXIT ? RGB(255, 140, 130) : RGB(235, 235, 235));
-        RECT lr = { 48, y, w / 2 + 40, y + ROW - 4 };
-        DrawTextA(mdc, sn.lab[i], -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        SetTextColor(mdc, RGB(255, 255, 255));
-        RECT vr = { w / 2 - 20, y, w - 48, y + ROW - 4 };
-        if (val[i][0]) {
-            char v[64];
-            if (i != s || i == IT_EXIT || i == IT_COPYLOG) snprintf(v, sizeof v, "%s", val[i]);   /* actions: no <  > */ else snprintf(v, sizeof v, "<  %s  >", val[i]);
-            DrawTextA(mdc, v, -1, &vr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);   /* a name with & */
-        }
-    }
-    SelectObject(mdc, f_small); SetTextColor(mdc, RGB(150, 155, 165));
-    RECT fr = { 32, h - 56, w - 32, h - 16 };
-    DrawTextA(mdc, "Up/Down: pick  Left/Right: change  Enter/Cross: select  Esc/Circle: resume", -1, &fr,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    DeleteObject(bg); DeleteObject(hi);
-    GdiFlush();
-    /* BGRX -> RGBA with the panel slightly see-through */
-    for (int k = 0; k < w * h; k++) {
-        u32 c = bits[k];
-        pix[k] = ((c >> 16) & 0xff) | (c & 0xff00) | ((c & 0xff) << 16) | (232u << 24);
-    }
+        for (int i = -1; i < (int)(sizeof about / sizeof about[0]); i++)
+            text(F_SMALL, i < 0 ? ver : about[i], 0, 140 + 34 * (float)(i + 1), cw, 32, ONE, i < 0 ? C_ACCENT : C_TEXT);
+        hint(0, sn.keyboard ? "Esc" : "O", NULL, "Back");
+    } else if (sn.page) draw_remap(&sn, cw);
+    else draw_main(&sn, cw);
     menu_dump(pix, w, h);
 }
 
 /* ---- input --------------------------------------------------------------------------- */
-enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK, A_CLEAR };
+enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK, A_CLEAR, A_PREV, A_NEXT };
 static int keyq[16], nkeys;
 static int arrow_fresh[4];   /* this menu saw a fresh press of that arrow: only then does holding it repeat (a key held
                                 in play when the menu opened by itself, a pad unplugged, must not scroll the rows) */
@@ -446,18 +727,44 @@ static int unplug_open;      /* pad.c asked for this opening: actions wait 300 m
 int menu_on_key(WPARAM vk, LPARAM l) {
     int repeat = (l >> 30) & 1;           /* auto-repeat of a held key */
     if (!g_menu_open) {
-        if (vk == VK_ESCAPE) { if (!repeat) open_request = 1; return 1; }
+        if (vk == VK_ESCAPE) { if (!repeat) { open_request = 1; by_keyboard = 1; } return 1; }
         return 0;
     }
-    if (repeat && (vk == VK_ESCAPE || vk == VK_RETURN || vk == VK_SPACE || vk == VK_BACK)) return 1;   /* arrows repeat */
+    if (repeat && (vk == VK_ESCAPE || vk == VK_RETURN || vk == VK_SPACE || vk == VK_BACK || vk == VK_DELETE || vk == 'Q' || vk == 'E')) return 1;   /* arrows repeat */
     if (vk >= VK_LEFT && vk <= VK_DOWN) {   /* VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN are 0x25..0x28 */
         if (!repeat) arrow_fresh[vk - VK_LEFT] = 1;
         else if (!arrow_fresh[vk - VK_LEFT]) return 1;
     }
     int a = vk == VK_UP ? A_UP : vk == VK_DOWN ? A_DOWN : vk == VK_LEFT ? A_LEFT : vk == VK_RIGHT ? A_RIGHT :
-            vk == VK_RETURN || vk == VK_SPACE ? A_OK : vk == VK_ESCAPE || vk == VK_BACK ? A_BACK : vk == VK_DELETE ? A_CLEAR : A_NONE;
+            vk == VK_RETURN || vk == VK_SPACE ? A_OK : vk == VK_ESCAPE || vk == VK_BACK ? A_BACK : vk == VK_DELETE ? A_CLEAR :
+            vk == 'Q' ? A_PREV : vk == 'E' ? A_NEXT : A_NONE;
+    if (a != A_NONE) by_keyboard = 1;
     if (a != A_NONE && nkeys < 16) keyq[nkeys++] = a;
     return 1;
+}
+
+/* the mouse, from the window procedure (this thread): a move (click 0), left (1) or right (2) click at x, y of a client area w x h. It waits
+   in the key queue, so it keeps its place among the keys: A_MOUSE | click | y + 4096 | x + 4096, in menu units */
+#define A_MOUSE (1 << 30)
+#define A_CLICK (1 << 28)
+#define A_RCLICK (1 << 29)   /* right: the value before, less volume */
+static float mouse_cw; static DWORD mouse_pos;
+static void queue_mouse(int click, int x, int y, int w, int h) {
+    if (w < 1 || h < 1) return;
+    int tw, th; menu_size(w, h, &tw, &th);   /* the picture's own size, as menu_render has it */
+    float u, ox, oy; layout(tw, th, &u, &ox, &oy, &mouse_cw);
+    int mx = (int)floorf((float)x * tw / w / u - ox) + 4096, my = (int)floorf((float)y * th / h / u - oy) + 4096;
+    if (mx < 0 || mx > 16383 || my < 0 || my > 16383) return;
+    int a = A_MOUSE | (click == 1 ? A_CLICK : click ? A_RCLICK : 0) | my << 14 | mx;
+    by_keyboard = 1;
+    if (nkeys && keyq[nkeys - 1] & A_MOUSE && !(keyq[nkeys - 1] & (A_CLICK | A_RCLICK))) keyq[nkeys - 1] = a;   /* only the last move counts */
+    else if (nkeys < 16) keyq[nkeys++] = a;
+}
+void menu_on_mouse(int click, int x, int y, int w, int h) {
+    DWORD at = GetMessagePos();
+    if (!g_menu_visible || (!click && at == mouse_pos)) return;   /* Windows also sends moves when only the window changed */
+    mouse_pos = at;
+    queue_mouse(click, x, y, w, h);
 }
 
 /* pad: newly pressed buttons, held d-pad repeats */
@@ -467,6 +774,8 @@ int menu_on_key(WPARAM vk, LPARAM l) {
 #define XB_RIGHT 0x0008
 #define XB_START 0x0010
 #define XB_BACK 0x0020
+#define XB_LB 0x0100
+#define XB_RB 0x0200
 #define XB_A 0x1000
 #define XB_B 0x2000
 #define XB_Y 0x8000
@@ -491,24 +800,33 @@ static int pad_actions(int *out, int max) {
     if (now & XB_RIGHT && n < max) out[n++] = A_RIGHT;
     if (now & XB_A && !(now & dirs) && n < max)   /* not on a row another pad moved to in the same poll (Codex) */
         out[n++] = A_OK;
-    if (now & XB_Y && page && n < max) out[n++] = A_CLEAR;
+    if (now & XB_Y && !(now & dirs) && n < max) out[n++] = A_CLEAR;
+    if (now & XB_LB && n < max) out[n++] = A_PREV;
+    if (now & XB_RB && n < max) out[n++] = A_NEXT;
     if ((now & XB_B || ((CHORD(b2[0]) || CHORD(b2[1])) && now & (XB_BACK | XB_START))) && n < max) out[n++] = A_BACK;
+    if (n) by_keyboard = 0;
     return n;
 }
 
 static int held_any(void) {
-    int b = pad_menu_buttons() & (XB_UP | XB_DOWN | XB_LEFT | XB_RIGHT | XB_START | XB_BACK | XB_A | XB_B);
+    int b = pad_menu_buttons() & (XB_UP | XB_DOWN | XB_LEFT | XB_RIGHT | XB_START | XB_BACK | XB_LB | XB_RB | XB_A | XB_B | XB_Y);
     if (b || pad_owned_active()) return 1;   /* any pad input the game would see, triggers and sticks too */
     if (!gsgl_has_focus()) return 0;
-    static const int vk[] = { VK_ESCAPE, VK_RETURN, VK_SPACE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_BACK };
+    static const int vk[] = { VK_ESCAPE, VK_RETURN, VK_SPACE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_BACK, VK_DELETE, 'Q', 'E', VK_LBUTTON, VK_RBUTTON };
     for (unsigned k = 0; k < sizeof vk / sizeof vk[0]; k++) if (GetAsyncKeyState(vk[k]) & 0x8000) return 1;
     return 0;
 }
 
-static void move(int d) {
-    exit_armed = 0;
-    do { sel = (sel + d + IT_N) % IT_N; } while (is_header(sel));
+static void go(int i) { sel = i; exit_armed = reset_state = 0; }
+static void move(int d) {   /* up / down inside the tab */
+    int t = tab_of(sel), a = tab_first[t], n = tab_first[t + 1] - a;
+    go(a + (sel - a + d + n) % n);
 }
+static void move_tab(int d) { go(tab_first[(tab_of(sel) + d + TAB_N) % TAB_N]); }
+
+/* between the rows and the section signs. A direction still held must be pressed again: it would go on to change a
+   section or a value there */
+static void to_rail(int on) { on_rail = on; go(sel); memset(arrow_fresh, 0, sizeof arrow_fresh); rep_armed = 0; }
 
 /* write the settings changed since the menu opened into wrc.ini (on close,
    on Exit game and when the window is closed with the menu open) */
@@ -537,6 +855,8 @@ int menu_save_pending(void) {
     return ok ? 1 : -1;   /* 1 saved, 0 nothing to save, -1 the save failed */
 }
 
+static void mouse_default(int i) { if (i == KM_LOOK) g_cfg.mouse_look = 1; else g_cfg.mouse_sens = 4; key_dirty = 1; }
+
 /* one action on a remap page; returns 1 to leave the page */
 static int remap_action(int a) {
     int first = rm_first(page), n = rm_n(page), rows = rm_rows(page), *changed = page == 3 ? &key_dirty : &map_dirty;
@@ -554,7 +874,8 @@ static int remap_action(int a) {
         int t = nc * rows + r; sel2 = t < n ? t : n - 1; break; }
     case A_BACK: return 1;
     case A_CLEAR:
-        if (sel2 >= first) { int *m = page == 3 ? g_cfg.keys[sel2 - first] : g_cfg.padmap[sel2 - first]; m[0] = m[1] = 0; *changed = 1; }   /* 0 = none in both */
+        if (page == 3 && (sel2 == KM_LOOK || sel2 == KM_SPEED)) mouse_default(sel2);
+        else if (sel2 >= first) { int *m = page == 3 ? g_cfg.keys[sel2 - first] : g_cfg.padmap[sel2 - first]; m[0] = m[1] = 0; *changed = 1; }   /* 0 = none in both */
         break;
     case A_OK:
         if (sel2 == RM_BACK) return 1;
@@ -586,6 +907,41 @@ static void capture_key(void) {
     LOG("menu: %s -> key %s\n", cfg_control_label(b), t);
 }
 
+/* a mouse action: moves the choice to what is under it and returns what a click does there; other actions pass through */
+static int mouse_act(int a) {
+    if (!(a & A_MOUSE)) { if (a != A_NONE) hover = -1; return a; }
+    int click = a & A_CLICK, back = a & A_RCLICK, x = (a & 16383) - 4096, y = (a >> 14 & 16383) - 4096;
+    hover = -1;
+    LONG less = less_at; int lx = less & 0xffff, lrow = less >> 16, on_less = x >= lx - 10 && x < lx + 22;
+    if (page == 1 || page == 3) {
+        int rows = rm_rows(page), col = (int)(mouse_cw - 24) / 2, c = x >= col + 24, r = (y - RM_TOP) / RM_ROW, i = c * rows + r;
+        if (x < 0 || x >= 2 * col + 24 || (!c && x >= col) || y < RM_TOP || (y - RM_TOP) % RM_ROW >= RM_H || r >= rows || i >= rm_n(page)) return A_NONE;
+        sel2 = i;
+        if (back) return page == 3 && (i == KM_LOOK || i == KM_SPEED) ? A_LEFT : A_NONE;
+        return !click ? A_NONE : page == 3 && lrow == IT_N + i && on_less ? A_LEFT : A_OK;
+    }
+    if (page) return click ? A_BACK : A_NONE;   /* About */
+    if (y < TOP) return A_NONE;
+    if (x >= 0 && x < RAIL) {
+        int t = (y - TOP) / SIGN;
+        if (t >= TAB_N || (y - TOP) % SIGN >= RAIL) return A_NONE;
+        hover = t;
+        if (click) { if (t != tab_of(sel)) go(tab_first[t]); to_rail(1); hover = -1; }
+        return A_NONE;
+    }
+    int t = tab_of(sel), i = tab_first[t] + (y - TOP) / ROW, right = (int)(mouse_cw - SIDE_W(mouse_cw)) - GAP;
+    if (x < RAIL + GAP || x >= right || (y - TOP) % ROW >= ROW_H || i >= tab_first[t + 1]) return A_NONE;
+    if (i != sel || on_rail) { on_rail = 0; go(i); }   /* not on every move: it would take back "Press again" */
+    if (back) return settable(i) ? A_LEFT : A_NONE;   /* Left on another row would go to the section signs */
+    if (!click) return A_NONE;
+    if (i == IT_VOLUME && x >= right - 18 - BAR_X - 6 && x < right - 18 - BAR_X + BAR_W + 6) {   /* on the bar: that volume, in tens */
+        int v = ((x - (right - 18 - BAR_X)) * 10 + BAR_W / 2) / BAR_W * 10; v = v < 0 ? 0 : v > 100 ? 100 : v;
+        if (v != g_spu_volume) { g_spu_volume = v; dirty[i] = 1; }
+        return A_NONE;
+    }
+    return settable(i) && !is_switch(i) && lrow == i && on_less ? A_LEFT : A_OK;
+}
+
 /* capture: wait until nothing is held, then take the first input pressed (8 s at most) */
 static void capture_step(void) {
     if (GetTickCount() - capture_t > 8000) { capture = 0; LOG("menu: binding timed out\n"); return; }
@@ -607,7 +963,9 @@ static int test_next(void);
 static void run_menu(void) {
     g_menu_open = 1;
     pad_rumble_stop();
-    sel = IT_RESUME; exit_armed = 0; copylog_state = 0; nkeys = 0; page = 0; capture = 0;
+    on_rail = 0; hover = -1; go(IT_RESUME);
+    { POINT p; if (GetCursorPos(&p)) mouse_pos = (DWORD)MAKELONG(p.x, p.y); }   /* where it lies chooses nothing until it moves */
+    copylog_state = 0; nkeys = 0; page = 0; capture = 0;
     memset(arrow_fresh, 0, sizeof arrow_fresh); rep_armed = 0;
     if (!monitor_start_set) {      /* the monitor setting the window was placed by (only the menu changes it) */
         snprintf(monitor_start, sizeof monitor_start, "%s", g_cfg.monitor); monitor_start_set = 1;
@@ -637,26 +995,43 @@ static void run_menu(void) {
         } else n += pad_actions(act + n, 24 - n);
         if (quiet) n = 0;
         if (page == 2) {
-            for (int k = 0; k < n; k++) if (act[k] == A_OK || act[k] == A_BACK) { page = 0; break; }
+            for (int k = 0; k < n; k++) { int a = mouse_act(act[k]); if (a == A_OK || a == A_BACK) { page = 0; break; } }
             n = 0;
         }
         if (page) {
-            for (int k = 0; k < n && !capture && page != 2; k++) if (remap_action(act[k])) { page = 0; break; }
+            for (int k = 0; k < n && !capture && page != 2; k++) if (remap_action(mouse_act(act[k]))) { page = 0; break; }
             n = 0;
         }
         for (int k = 0; k < n && !done; k++) {
-            switch (act[k]) {
+            int a = mouse_act(act[k]);
+            if (on_rail) {   /* the section signs: up and down choose, right or OK goes to the rows */
+                if (a == A_UP || a == A_PREV) move_tab(-1);
+                else if (a == A_DOWN || a == A_NEXT) move_tab(1);
+                else if (a == A_RIGHT || a == A_OK) { to_rail(0); n = 0; }
+                else if (a == A_BACK) done = 1;
+                continue;
+            }
+            /* Left changes a setting's value, so from there the way over is Up from the top row */
+            if ((a == A_LEFT && !settable(sel)) || (a == A_UP && sel == tab_first[tab_of(sel)])) { to_rail(1); n = 0; break; }
+            switch (a) {
             case A_UP: move(-1); break;
             case A_DOWN: move(1); break;
-            case A_LEFT: case A_RIGHT: change(sel, act[k] == A_LEFT ? -1 : 1); break;
+            case A_LEFT: case A_RIGHT: change(sel, a == A_LEFT ? -1 : 1); break;
+            case A_PREV: move_tab(-1); break;
+            case A_NEXT: move_tab(1); break;
+            case A_CLEAR: set_default(sel); break;
             case A_BACK: done = 1; break;
             case A_OK:
                 if (sel == IT_RESUME) done = 1;
-                else if (sel == IT_REMAP) { page = 1; sel2 = rm_first(1); }
-                else if (sel == IT_KEYS) { page = 3; sel2 = rm_first(3); }
+                else if (sel == IT_REMAP) { page = 1; sel2 = rm_first(1); n = 0; }   /* a second click must not hit a page not drawn yet (Codex) */
+                else if (sel == IT_KEYS) { page = 3; sel2 = rm_first(3); n = 0; }
                 else if (sel == IT_ABOUT) { page = 2; n = 0; }
                 else if (sel == IT_LOGS) open_log_folder();
                 else if (sel == IT_COPYLOG) copylog_state = copy_log();
+                else if (sel == IT_RESET) {
+                    if (reset_state == 1) { for (int i = 0; i < IT_N; i++) set_default(i); mouse_default(KM_LOOK); mouse_default(KM_SPEED); LOG("menu: settings reset\n"); reset_state = 2; }
+                    else { reset_state = 1; n = 0; }   /* show it before a further press counts (Codex) */
+                }
                 else if (sel == IT_EXIT) {
                     /* a failed save is shown first; a second press after that exits anyway (Codex) */
                     if (exit_armed) {
@@ -665,7 +1040,7 @@ static void run_menu(void) {
                         }
                         LOG("menu: exit\n"); pad_rumble_stop(); exit(0);
                     }
-                    exit_armed = 1;
+                    exit_armed = 1; n = 0;
                 } else change(sel, 1);
                 break;
             }
@@ -687,7 +1062,8 @@ static void run_menu(void) {
 }
 
 /* MENU_TEST=<frame>:<key>,<key>,... (debug): open the menu at that frame and
-   feed it one key every 4 passes: up down left right ok back clear; k<code> holds that virtual key for 4 passes (binding) */
+   feed it one key every 4 passes: up down left right ok back clear prev next; k<code> holds that virtual key for 4 passes (binding);
+   m<x>x<y> moves the mouse there, c<x>x<y> clicks there, r<x>x<y> with the right button (pixels of the window) */
 static int test_keys[64], test_loaded, test_pos; static u64 test_at;
 static void test_load(void) {
     test_loaded = 1;
@@ -698,19 +1074,23 @@ static void test_load(void) {
     while (p && *p && ntest < 64) {
         p++;
         int a = !strncmp(p, "up", 2) ? A_UP : !strncmp(p, "down", 4) ? A_DOWN : !strncmp(p, "left", 4) ? A_LEFT :
-                !strncmp(p, "right", 5) ? A_RIGHT : !strncmp(p, "ok", 2) ? A_OK : !strncmp(p, "back", 4) ? A_BACK : !strncmp(p, "clear", 5) ? A_CLEAR : *p == 'k' ? 1000 + atoi(p + 1) : A_NONE;
+                !strncmp(p, "right", 5) ? A_RIGHT : !strncmp(p, "ok", 2) ? A_OK : !strncmp(p, "back", 4) ? A_BACK : !strncmp(p, "clear", 5) ? A_CLEAR :
+                !strncmp(p, "prev", 4) ? A_PREV : !strncmp(p, "next", 4) ? A_NEXT : *p == 'k' ? 1000 + atoi(p + 1) : A_NONE;
+        int x, y; if (a == A_NONE && (*p == 'm' || *p == 'c' || *p == 'r') && sscanf(p + 1, "%dx%d", &x, &y) == 2) a = A_MOUSE | (*p == 'c' ? A_CLICK : *p == 'r' ? A_RCLICK : 0) | (y & 16383) << 14 | (x & 16383);
         if (a != A_NONE) test_keys[ntest++] = a;
         p = strchr(p, ',');
     }
     LOG("menu: test at frame %llu with %d keys\n", (unsigned long long)test_at, ntest);
 }
 /* run_menu asks for the next scripted key (A_NONE: none this pass) */
+void gsgl_client_size(int *w, int *h);
 static int test_next(void) {
     static int pass;
     if (++pass % 4) return A_NONE;
     test_vk = 0;
     if (test_pos >= ntest) return A_NONE;
     int a = test_keys[test_pos++];
+    if (a & A_MOUSE) { int w, h; gsgl_client_size(&w, &h); queue_mouse(a & A_CLICK ? 1 : a & A_RCLICK ? 2 : 0, a & 16383, a >> 14 & 16383, w, h); return A_NONE; }
     if (a >= 1000) { test_vk = a - 1000; return A_NONE; }
     return a;
 }
@@ -727,7 +1107,7 @@ void menu_vsync(void) {
     static int combo_prev;
     /* one pad's Start+Back, and only while the window has focus (Codex) */
     int combo = gsgl_has_focus() && (CHORD(b2[0]) || CHORD(b2[1]));
-    if (combo && !combo_prev) open_request = 1;
+    if (combo && !combo_prev) { open_request = 1; by_keyboard = 0; }
     combo_prev = combo;
     if (!open_request) return;
     open_request = 0;

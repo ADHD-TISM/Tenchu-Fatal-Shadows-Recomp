@@ -220,7 +220,7 @@ static void toggle_fullscreen(HWND h) {
     set_fullscreen(h, is_full ? FULL_OFF : last_full);
 }
 
-int menu_on_key(WPARAM vk, LPARAM l); int menu_save_pending(void);
+int menu_on_key(WPARAM vk, LPARAM l); void menu_on_mouse(int click, int x, int y, int w, int h); int menu_save_pending(void);
 int log_frames_ok(void);   /* kernel.c: log_level verbose keeps frame-timing lines to a few a second */
 extern volatile LONG g_shot_request; void screenshot_save(u32 *pix, int w, int h, int bgra, int flip);
 static volatile int close_pending;   /* WM_CLOSE seen; gsgl_pump acts on it */
@@ -250,7 +250,11 @@ int gsgl_mouse_buttons(void) {
     return GetCursorPos(&p) && WindowFromPoint(p) == wnd && ScreenToClient(wnd, &p) && GetClientRect(wnd, &r) && PtInRect(&r, p);
 }
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_MOUSEMOVE || m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN) {   /* the in-game menu */
+        RECT r; if (GetClientRect(h, &r)) menu_on_mouse(m == WM_LBUTTONDOWN ? 1 : m == WM_RBUTTONDOWN ? 2 : 0, (short)LOWORD(l), (short)HIWORD(l), r.right, r.bottom);
+    }
     switch (m) {
+    case WM_MOUSEACTIVATE: { extern volatile int g_menu_visible; if (g_menu_visible && LOWORD(l) == HTCLIENT) return MA_ACTIVATEANDEAT; break; }   /* the click that brings the window back chooses nothing */
     case WM_KEYDOWN:
         if (w == VK_F11) { toggle_fullscreen(h); return 0; }
         if (w == VK_F12) {   /* the screenshot key (screenshot.c): once a press, saved at the next present */
@@ -264,7 +268,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_SYSKEYDOWN: if (w == VK_RETURN && (l & (1 << 29))) { toggle_fullscreen(h); return 0; } break;
     case WM_SYSCOMMAND: if ((w & 0xfff0) == SC_KEYMENU) return 0; break;   /* Alt can be bound: it must not stop the game in the window menu */
-    case WM_LBUTTONDOWN: { extern volatile int g_menu_visible; if (g_cfg.mouse_look && mouse_raw && !g_menu_visible) mouse_capture(h, 1); return 0; }
+    case WM_LBUTTONDOWN: { extern volatile int g_menu_open; if (g_cfg.mouse_look && mouse_raw && !g_menu_open) mouse_capture(h, 1); return 0; }
     case WM_LBUTTONUP: mouse_click = 0; return 0;
     case WM_KILLFOCUS: mouse_capture(h, 0); break;
     case WM_INPUT:
@@ -358,6 +362,7 @@ const char *gsgl_monitor_name(int i) { return i >= 0 && i < nmons ? mons[i].key 
 
 /* menu.c: window state and settings it changes (EE thread, which owns the window) */
 int gsgl_window_shown(void) { return wnd && shown; }
+void gsgl_client_size(int *w, int *h) { RECT r = { 0 }; GetClientRect(wnd, &r); *w = r.right; *h = r.bottom; }   /* menu.c, MENU_TEST */
 int gsgl_is_fullscreen(void) { return is_full; }
 void gsgl_set_fullscreen(int on) { if (wnd && shown) set_fullscreen(wnd, on); }
 static volatile int vsync_recheck;
@@ -2466,27 +2471,26 @@ static int match_scale(int cw, int ch) {
     return s < 1 ? 1 : s > SCALE_MAX ? SCALE_MAX : s;
 }
 
-/* the in-game menu over the picture (menu.c draws the bitmap) */
-void menu_size(int *w, int *h); void menu_render(u32 *pix); int menu_version(void);
-static void menu_overlay(int cw, int ch) {
-    static GLuint mt; static int mver = -1, mw, mh;
-    if (cw <= 0 || ch <= 0) return;
-    if (!mt) { menu_size(&mw, &mh); mt = new_tex(mw, mh, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE); }
-    if (menu_version() != mver) {
-        mver = menu_version();
-        u32 *pix = malloc((size_t)mw * mh * 4);
-        if (!pix) return;
-        menu_render(pix);
-        cglBindTexture(GL_TEXTURE_2D, mt);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, mw, mh, GL_RGBA, GL_UNSIGNED_BYTE, pix);
-        free(pix);
+/* the in-game menu over the whole window (menu.c draws the picture, at the window's size) */
+void menu_size(int cw, int ch, int *w, int *h); void menu_render(u32 *pix, int w, int h); int menu_version(void);
+/* its texture, drawn again when the menu or the window's size changed; 0 = none yet */
+static dtex menu_texture(int cw, int ch) {
+    static dtex mt; static int mver = -1, mw, mh;
+    int w, h; menu_size(cw, ch, &w, &h);
+    if (!mt || w != mw || h != mh) {
+        if (mt) dev_tex_free(mt);
+        mt = dev_tex_new(w, h, DF_RGBA8); mw = w; mh = h; mver = -1;
     }
-    /* 90% of the window height at most, never wider than 90% of it */
-    float hh = ch * 0.9f, ww = hh * mw / mh;
-    if (ww > cw * 0.9f) { ww = cw * 0.9f; hh = ww * mh / mw; }
-    if (hh > mh * 1.5f) { hh = mh * 1.5f; ww = hh * mw / mh; }
-    float x0 = -ww / cw, x1 = ww / cw, y0 = hh / ch, y1 = -hh / ch;
+    if (mt && menu_version() != mver) {
+        u32 *pix = malloc((size_t)mw * mh * 4);
+        if (pix) { mver = menu_version(); menu_render(pix, mw, mh); dev_tex_upload(mt, 0, 0, mw, mh, pix); free(pix); }
+    }
+    return mver >= 0 ? mt : 0;   /* not before its first upload */
+}
+static void menu_overlay(int cw, int ch) {
+    if (cw <= 0 || ch <= 0) return;
+    dtex mt = menu_texture(cw, ch);
+    if (!mt) return;
     glViewport(0, 0, cw, ch);
     cglEnable(GL_BLEND);   /* batches leave their own equation (subtract, dual-source): set all of it */
     cglBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
@@ -2495,7 +2499,7 @@ static void menu_overlay(int cw, int ch) {
     cglActiveTexture(GL_TEXTURE0); cglBindTexture(GL_TEXTURE_2D, mt);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glUniform4f(cu_dst, x0, y0, x1, y1);
+    glUniform4f(cu_dst, -1, 1, 1, -1);
     glUniform4f(cu_src, 0, 0, 1, 1);
     glUniform1i(cu_alpha1, 0);
     cglBindVertexArray(vao);
@@ -2579,21 +2583,9 @@ static void present_rect_(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u3
         int vw = cw, vh = cw * ad / an;
         if (vh > ph) { vh = ph; vw = ph * an / ad; }
         if (g_cfg.stretch) { vw = cw; vh = ph; }
-        dtex menu_tex = 0; float mrect[4] = { 0 };
-        { extern volatile int g_menu_visible;
-          if (g_menu_visible) {   /* the menu bitmap (menu.c), sized as menu_overlay does */
-              static dtex mt; static int mver = -1, mw, mh;
-              if (!mt) { menu_size(&mw, &mh); mt = dev_tex_new(mw, mh, DF_RGBA8); }
-              if (mt && menu_version() != mver) {
-                  u32 *pix = malloc((size_t)mw * mh * 4);
-                  if (pix) { mver = menu_version(); menu_render(pix); dev_tex_upload(mt, 0, 0, mw, mh, pix); free(pix); }
-              }
-              float hh = ch * 0.9f, ww = hh * mw / mh;
-              if (ww > cw * 0.9f) { ww = cw * 0.9f; hh = ww * mh / mw; }
-              if (hh > mh * 1.5f) { hh = mh * 1.5f; ww = hh * mw / mh; }
-              mrect[0] = -ww / cw; mrect[1] = -hh / ch; mrect[2] = ww / cw; mrect[3] = hh / ch;   /* Vulkan NDC: y down */
-              if (mver >= 0) menu_tex = mt;   /* not before its first upload */
-          } }
+        extern volatile int g_menu_visible;
+        dtex menu_tex = g_menu_visible && cw > 0 && ch > 0 ? menu_texture(cw, ch) : 0;
+        static const float mrect[4] = { -1, -1, 1, 1 };   /* the whole window; Vulkan NDC: y down */
         if (frames_since_check++ % 120 == 0 || vsync_recheck) { vsync_recheck = 0; choose_vsync(); }
         LARGE_INTEGER t0, t1, fq; QueryPerformanceCounter(&t0);
         vkd_present(src, u0, v0, u1, v1, cw, ch, (cw - vw) / 2, ex + (ph - vh) / 2, vw, vh, g_cfg.filter, vsync_interval > 0 ? vsync_interval : 1, menu_tex, mrect);
