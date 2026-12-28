@@ -501,6 +501,7 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
 - Tabs are ranges of the IT_ list (tab_first): a new row goes into its tab's range, with label, help, value_text, choice,
   set_default and (if saved) ini_key and ini_value.
 - Arrows alone reach the tabs (on_rail): Left from a row without a value, or Up from the top row; Right or OK goes back.
+  Esc or Circle goes back one level: rows, tabs, game (at once from Resume). Select+Start closes the menu from anywhere.
 - Mouse: menu_on_mouse queues moves and clicks among the keys, mouse_act hits them against the same numbers the drawing
   uses (TOP, ROW, ...). MENU_TEST m<x>x<y> moves, c<x>x<y> clicks, r<x>x<y> right-clicks (the value before).
 - L1/R1 or Q/E: tab. Triangle/Delete: the setting's default (recomplauncher.json's). Reset settings leaves the layouts.

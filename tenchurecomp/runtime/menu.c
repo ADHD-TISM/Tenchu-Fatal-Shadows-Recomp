@@ -652,7 +652,7 @@ static void draw_main(const snap_t *sn, float cw) {
 
     x = hint(0, kb ? "Q" : "L1", kb ? "E" : "R1", "Section");
     x = hint(x, kb ? "Enter" : "X", NULL, "Select");
-    x = hint(x, kb ? "Esc" : "O", NULL, "Resume");
+    x = hint(x, kb ? "Esc" : "O", NULL, s == IT_RESUME ? "Resume" : "Back");
     if (settable(s)) x = hint(x, kb ? "Del" : "^", NULL, "Default");
     if (!settable(s) || s == tab_first[t]) hint(x, settable(s) ? "Up" : "Left", NULL, "Sections");
 }
@@ -717,7 +717,7 @@ void menu_render(u32 *pix, int w, int h) {
 }
 
 /* ---- input --------------------------------------------------------------------------- */
-enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK, A_CLEAR, A_PREV, A_NEXT };
+enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK, A_CLEAR, A_PREV, A_NEXT, A_CLOSE };   /* A_CLOSE: Select+Start, closes from anywhere */
 static int keyq[16], nkeys;
 static int arrow_fresh[4];   /* this menu saw a fresh press of that arrow: only then does holding it repeat (a key held
                                 in play when the menu opened by itself, a pad unplugged, must not scroll the rows) */
@@ -803,7 +803,8 @@ static int pad_actions(int *out, int max) {
     if (now & XB_Y && !(now & dirs) && n < max) out[n++] = A_CLEAR;
     if (now & XB_LB && n < max) out[n++] = A_PREV;
     if (now & XB_RB && n < max) out[n++] = A_NEXT;
-    if ((now & XB_B || ((CHORD(b2[0]) || CHORD(b2[1])) && now & (XB_BACK | XB_START))) && n < max) out[n++] = A_BACK;
+    if ((CHORD(b2[0]) || CHORD(b2[1])) && now & (XB_BACK | XB_START) && n < max) out[n++] = A_CLOSE;
+    else if (now & XB_B && n < max) out[n++] = A_BACK;
     if (n) by_keyboard = 0;
     return n;
 }
@@ -996,6 +997,7 @@ static void run_menu(void) {
             n = 0;
         } else n += pad_actions(act + n, 24 - n);
         if (quiet) n = 0;
+        if (page) for (int k = 0; k < n; k++) if (act[k] == A_CLOSE) { page = n = 0; done = 1; }
         if (page == 2) {
             for (int k = 0; k < n; k++) { int a = mouse_act(act[k]); if (a == A_OK || a == A_BACK) { page = 0; break; } }
             n = 0;
@@ -1010,7 +1012,7 @@ static void run_menu(void) {
                 if (a == A_UP || a == A_PREV) move_tab(-1);
                 else if (a == A_DOWN || a == A_NEXT) move_tab(1);
                 else if (a == A_RIGHT || a == A_OK) { to_rail(0); n = 0; }
-                else if (a == A_BACK) done = 1;
+                else if (a == A_BACK || a == A_CLOSE) done = 1;
                 continue;
             }
             /* Left changes a setting's value, so from there the way over is Up from the top row */
@@ -1022,7 +1024,10 @@ static void run_menu(void) {
             case A_PREV: move_tab(-1); break;
             case A_NEXT: move_tab(1); break;
             case A_CLEAR: set_default(sel); break;
-            case A_BACK: done = 1; break;
+            case A_BACK:   /* one level back: the section signs first; from Resume, where the menu opens, out */
+                if (sel == IT_RESUME) done = 1; else { to_rail(1); n = 0; }
+                break;
+            case A_CLOSE: done = 1; break;
             case A_OK:
                 if (sel == IT_RESUME) done = 1;
                 else if (sel == IT_REMAP) { page = 1; sel2 = rm_first(1); n = 0; }   /* a second click must not hit a page not drawn yet (Codex) */
@@ -1064,7 +1069,7 @@ static void run_menu(void) {
 }
 
 /* MENU_TEST=<frame>:<key>,<key>,... (debug): open the menu at that frame and
-   feed it one key every 4 passes: up down left right ok back clear prev next; k<code> holds that virtual key for 4 passes (binding);
+   feed it one key every 4 passes: up down left right ok back close clear prev next; k<code> holds that virtual key for 4 passes (binding);
    m<x>x<y> moves the mouse there, c<x>x<y> clicks there, r<x>x<y> with the right button (pixels of the window) */
 static int test_keys[64], test_loaded, test_pos; static u64 test_at;
 static void test_load(void) {
@@ -1076,7 +1081,7 @@ static void test_load(void) {
     while (p && *p && ntest < 64) {
         p++;
         int a = !strncmp(p, "up", 2) ? A_UP : !strncmp(p, "down", 4) ? A_DOWN : !strncmp(p, "left", 4) ? A_LEFT :
-                !strncmp(p, "right", 5) ? A_RIGHT : !strncmp(p, "ok", 2) ? A_OK : !strncmp(p, "back", 4) ? A_BACK : !strncmp(p, "clear", 5) ? A_CLEAR :
+                !strncmp(p, "right", 5) ? A_RIGHT : !strncmp(p, "ok", 2) ? A_OK : !strncmp(p, "back", 4) ? A_BACK : !strncmp(p, "close", 5) ? A_CLOSE : !strncmp(p, "clear", 5) ? A_CLEAR :
                 !strncmp(p, "prev", 4) ? A_PREV : !strncmp(p, "next", 4) ? A_NEXT : *p == 'k' ? 1000 + atoi(p + 1) : A_NONE;
         int x, y; if (a == A_NONE && (*p == 'm' || *p == 'c' || *p == 'r') && sscanf(p + 1, "%dx%d", &x, &y) == 2) a = A_MOUSE | (*p == 'c' ? A_CLICK : *p == 'r' ? A_RCLICK : 0) | (y & 16383) << 14 | (x & 16383);
         if (a != A_NONE) test_keys[ntest++] = a;
