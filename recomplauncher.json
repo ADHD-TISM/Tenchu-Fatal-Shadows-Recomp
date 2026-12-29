@@ -41,7 +41,8 @@
       "{data}",
       "--disc={input:game}",
       "run"
-    ]
+    ],
+    "opens": "game"
   },
   "prepare": {
     "program": [

@@ -40,7 +40,8 @@ def build(g):
             "formats": [{"type": "file", "extensions": g.get("disc_extensions", ["iso"])}],
             "check": {"ids": [g["serial"]]},
         }],
-        "start": {"program": program, "args": pre + ["--root", "{data}", "--disc={input:game}", "run"]},
+        "start": {"program": program, "args": pre + ["--root", "{data}", "--disc={input:game}", "run"],
+                  "opens": "game"},          # "run" starts the game itself, no window first (Straight to Game)
         "prepare": {
             "program": program,
             "args": pre + ["--root", "{data}", "--disc={input:game}", "prepare"],
