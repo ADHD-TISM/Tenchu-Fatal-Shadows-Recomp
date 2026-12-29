@@ -654,7 +654,7 @@ static void draw_main(const snap_t *sn, float cw) {
     x = hint(x, kb ? "Enter" : "X", NULL, "Select");
     x = hint(x, kb ? "Esc" : "O", NULL, s == IT_RESUME ? "Resume" : "Back");
     if (settable(s)) x = hint(x, kb ? "Del" : "^", NULL, "Default");
-    if (!settable(s) || s == tab_first[t]) hint(x, settable(s) ? "Up" : "Left", NULL, "Sections");
+    if (s == IT_RESUME) hint(x, "Left", NULL, "Sections");
 }
 
 /* the remap pages, two columns: the action on the left of each, its button on the right */
@@ -935,7 +935,7 @@ static int mouse_act(int a) {
     if (x < RAIL + GAP || x >= right || (y - TOP) % ROW >= ROW_H || i >= tab_first[t + 1]) return A_NONE;
     int was = i == sel && !on_rail;   /* only then its arrows are drawn */
     if (!was) { on_rail = 0; go(i); }   /* not on every move: it would take back "Press again" */
-    if (back) return settable(i) ? A_LEFT : A_NONE;   /* Left on another row would go to the section signs */
+    if (back) return settable(i) ? A_LEFT : A_NONE;   /* Left on Resume would go to the section signs */
     if (!click) return A_NONE;
     if (i == IT_VOLUME && x >= right - 18 - BAR_X - 6 && x < right - 18 - BAR_X + BAR_W + 6) {   /* on the bar: that volume, in tens */
         int v = ((x - (right - 18 - BAR_X)) * 10 + BAR_W / 2) / BAR_W * 10; v = v < 0 ? 0 : v > 100 ? 100 : v;
@@ -997,7 +997,7 @@ static void run_menu(void) {
             n = 0;
         } else n += pad_actions(act + n, 24 - n);
         if (quiet) n = 0;
-        if (page) for (int k = 0; k < n; k++) if (act[k] == A_CLOSE) { page = n = 0; done = 1; }
+        for (int k = 0; k < n; k++) if (act[k] == A_CLOSE) { page = n = 0; done = 1; }   /* before the others: Up in the same poll must not drop it */
         if (page == 2) {
             for (int k = 0; k < n; k++) { int a = mouse_act(act[k]); if (a == A_OK || a == A_BACK) { page = 0; break; } }
             n = 0;
@@ -1012,11 +1012,11 @@ static void run_menu(void) {
                 if (a == A_UP || a == A_PREV) move_tab(-1);
                 else if (a == A_DOWN || a == A_NEXT) move_tab(1);
                 else if (a == A_RIGHT || a == A_OK) { to_rail(0); n = 0; }
-                else if (a == A_BACK || a == A_CLOSE) done = 1;
+                else if (a == A_BACK) done = 1;
                 continue;
             }
-            /* Left changes a setting's value, so from there the way over is Up from the top row */
-            if ((a == A_LEFT && !settable(sel)) || (a == A_UP && sel == tab_first[tab_of(sel)])) { to_rail(1); n = 0; break; }
+            /* only Back leaves the rows; on Resume Back closes the menu, so there Left goes to the section signs */
+            if (a == A_LEFT && sel == IT_RESUME) { to_rail(1); n = 0; break; }
             switch (a) {
             case A_UP: move(-1); break;
             case A_DOWN: move(1); break;
@@ -1027,7 +1027,6 @@ static void run_menu(void) {
             case A_BACK:   /* one level back: the section signs first; from Resume, where the menu opens, out */
                 if (sel == IT_RESUME) done = 1; else { to_rail(1); n = 0; }
                 break;
-            case A_CLOSE: done = 1; break;
             case A_OK:
                 if (sel == IT_RESUME) done = 1;
                 else if (sel == IT_REMAP) { page = 1; sel2 = rm_first(1); n = 0; }   /* a second click must not hit a page not drawn yet (Codex) */
