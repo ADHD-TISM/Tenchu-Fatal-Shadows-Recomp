@@ -15,6 +15,12 @@ enum { DF_RGBA8, DF_RGBA32F, DF_D32F };
 
 dtex dev_tex_new(int w, int h, int fmt);        /* contents undefined */
 void dev_tex_free(dtex t);
+/* a sampled RGBA8 image with mip levels (a texture pack's picture: one image, one allocation) */
+dtex dev_tex_new_mips(int w, int h, int levels);   /* 0 if any level cannot be made */
+/* rows [y, y + rows) of a level w wide (rgba: its row y first); 0 if it could not be queued */
+int dev_tex_upload_level(dtex t, int level, int w, int y, int rows, const u32 *rgba);
+size_t dev_tex_need(int w, int h, int levels);   /* graphics memory such an image takes (0: not known, as on OpenGL) */
+size_t dev_tex_retiring(void);  /* bytes of such images freed here but still held for earlier GPU work (OpenGL: 0, not known) */
 void dev_tex_upload(dtex t, int x, int y, int w, int h, const u32 *rgba);   /* rows of w, top row = image row y */
 void dev_clear_color(dtex t, float r, float g, float b, float a);           /* the whole image */
 void dev_clear_depth(dtex c, dtex z, float v);                              /* c: the colour image it goes with */

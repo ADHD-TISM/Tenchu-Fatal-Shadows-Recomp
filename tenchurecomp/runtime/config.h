@@ -54,6 +54,9 @@ typedef struct {
     char monitor[64];       /* tenchu.ini monitor: "" = auto (the old rule), "primary", or part of a monitor's name */
     int filter;             /* FILTER_*: how the picture is scaled to the window */
     int scaled_2d;          /* layers_2d = scaled: menus, HUD and movies at the 3D resolution too (default); native: 1x */
+    int texture_dump;       /* write every texture the game draws to textures\dump (texpack.c) */
+    int texture_pack;       /* draw the pictures of textures\pack in their place */
+    int texture_memory;     /* MB of graphics memory for them */
     int log_verbose;        /* tenchu.ini log_level: 0 normal, 1 verbose (memory card, pads, frame timing; main.c) */
     int frame_limit;        /* 0 = run as fast as possible */
     int vsync;              /* 1 = present in step with a 60/120 Hz display (gs_gl.c choose_vsync) */

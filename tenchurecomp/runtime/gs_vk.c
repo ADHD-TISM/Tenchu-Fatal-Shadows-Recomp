@@ -365,7 +365,7 @@ void gsvk_present_pixels(const uint32_t *rgba, int w, int h, int repeat) {
 #define STAGE_BYTES (64u << 20)
 #define VBUF_BYTES (32u << 20)
 #define NIMG 4096
-typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; int w, h, fmt, used; VkImageLayout layout; VkDescriptorSet set0; } vimg;   /* set0: its own texture set, made at first use */
+typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; int w, h, fmt, used; VkImageLayout layout; VkDescriptorSet set0; VkDeviceSize bytes; int pack; } vimg;   /* set0: its own texture set, made at first use; pack: a texture pack's picture (counted in pack_retiring) */
 static vimg img[NIMG];
 typedef struct {
     VkCommandPool pool; VkCommandBuffer cb; VkFence fence; int recording, pending; u64 serial;   /* a pool per slot: reset keeps its memory */
@@ -374,9 +374,10 @@ typedef struct {
     VkDescriptorPool dpool; u32 nsets;
     VkBuffer db; VkDeviceMemory dm; u8 *dmap; u32 ndd; VkDescriptorSet dset;   /* this slot's draw records (gs_draw DD) */
     VkBuffer ib; VkDeviceMemory im; VkDrawIndirectCommand *imap;   /* one indirect command per draw record (same index) */
-    struct { int kind, idx; u64 h0, h1, h2; } trash[512]; int ntrash;   /* kind 0 image (img, mem, view), 1 framebuffer, 2 texture set */
+    struct { int kind, idx; u64 h0, h1, h2, pack; } trash[512]; int ntrash;   /* kind 0 image (img, mem, view), 1 framebuffer, 2 texture set */
 } vslot;
 static vslot slot[NSLOT]; static int cs; static u64 serial_next = 1, serial_done; static int last_submit_ok = 1;
+static u64 pack_retiring;   /* bytes of pack pictures in the slots' trash: freed by the game, not yet by Vulkan */
 static u64 n_sub_late, t_sub_late, n_slotwait_late, t_slotwait_late, t_rec_late;
 static u64 n_submits, n_waits, n_sets, n_sets_reused, n_passes, n_barriers, n_draws;   /* exit line "vk: ..." */
 int g_vkdev;   /* the Vulkan device draws (GS_RENDERER=vulkan) */
@@ -429,6 +430,7 @@ static void slot_retire(vslot *s) {   /* the slot's commands are done: free what
             if (s->trash[i].h2) vkDestroyImageView(vkc.dev, (VkImageView)s->trash[i].h2, NULL);
             vkDestroyImage(vkc.dev, (VkImage)s->trash[i].h0, NULL);
             vkFreeMemory(vkc.dev, (VkDeviceMemory)s->trash[i].h1, NULL);
+            pack_retiring -= s->trash[i].pack;
             img[s->trash[i].idx].used = 0;   /* the slot (and its array entry) can be reused now */
         } else if (s->trash[i].kind == 1) vkDestroyFramebuffer(vkc.dev, (VkFramebuffer)s->trash[i].h0, NULL);
         else { VkDescriptorSet d = (VkDescriptorSet)s->trash[i].h0; vkFreeDescriptorSets(vkc.dev, tpool, 1, &d); }
@@ -468,7 +470,7 @@ static u64 submit(VkSemaphore wait, VkSemaphore signal) {
     QueryPerformanceCounter(&q1); if (g_frame > 6150) { n_sub_late++; t_sub_late += (u64)(q1.QuadPart - q0.QuadPart); }
     if (r != VK_SUCCESS) { static int n; if (n++ < 5) LOG("vk: submit failed (%d)\n", (int)r); }
     s->recording = 0; s->pending = last_submit_ok;   /* a failed submit leaves an unsignalled fence: nothing may wait on it */
-    if (!last_submit_ok) { void ab_mark_lost(u64); ab_mark_lost(s->serial); slot_retire(s); vkDeviceWaitIdle(vkc.dev); }
+    if (!last_submit_ok) { void ab_mark_lost(u64); ab_mark_lost(s->serial); vkDeviceWaitIdle(vkc.dev); slot_retire(s); }   /* idle first: earlier slots may still draw from what this one frees */
     u64 done = s->serial;
     cs = (cs + 1) % NSLOT;
     return done;
@@ -487,7 +489,7 @@ static void barrier_to(dtex t, VkImageLayout to) {
     VkImageMemoryBarrier b = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
         .dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, .oldLayout = m->layout, .newLayout = to,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = m->img,
-        .subresourceRange = { vasp(m->fmt), 0, 1, 0, 1 } };
+        .subresourceRange = { vasp(m->fmt), 0, VK_REMAINING_MIP_LEVELS, 0, 1 } };
     vkCmdPipelineBarrier(cmd(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b); n_barriers++;
     m->layout = to;
 }
@@ -500,15 +502,18 @@ static u8 *stage_alloc(u32 bytes, VkBuffer *buf, u32 *off) {
     return s->smap + *off;
 }
 
-dtex vkd_tex_new(int w, int h, int fmt) {
+static VkImageCreateInfo image_info(int w, int h, int fmt, int levels) {
+    VkImageUsageFlags use = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+        (fmt == DF_D32F ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    return (VkImageCreateInfo){ .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = vfmt(fmt),
+        .extent = { (uint32_t)w, (uint32_t)h, 1 }, .mipLevels = (uint32_t)levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = use, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
+}
+static dtex tex_new(int w, int h, int fmt, int levels) {
     int k; for (k = 0; k < NIMG && img[k].used; k++) {}
     if (k == NIMG) { LOG("vk: out of image slots\n"); return 0; }
     vimg *m = &img[k];
-    VkImageUsageFlags use = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-        (fmt == DF_D32F ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-    VkImageCreateInfo ii = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = vfmt(fmt),
-        .extent = { (uint32_t)w, (uint32_t)h, 1 }, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = use, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
+    VkImageCreateInfo ii = image_info(w, h, fmt, levels);
     if (vkCreateImage(vkc.dev, &ii, NULL, &m->img) != VK_SUCCESS) { LOG("vk: cannot make a %dx%d image\n", w, h); return 0; }
     VkMemoryRequirements mr; vkGetImageMemoryRequirements(vkc.dev, m->img, &mr);
     int mt = vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -520,11 +525,17 @@ dtex vkd_tex_new(int w, int h, int fmt) {
             w, h, fmt, (unsigned long long)mr.size, (int)ar, live);
         vkDestroyImage(vkc.dev, m->img, NULL); return 0;
     }
-    vkBindImageMemory(vkc.dev, m->img, m->mem, 0);
+    if (vkBindImageMemory(vkc.dev, m->img, m->mem, 0) != VK_SUCCESS) {
+        LOG("vk: cannot bind memory to a %dx%d image\n", w, h);
+        vkDestroyImage(vkc.dev, m->img, NULL); vkFreeMemory(vkc.dev, m->mem, NULL); memset(m, 0, sizeof *m); return 0;
+    }
     VkImageViewCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = m->img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = ii.format,
-        .subresourceRange = { vasp(fmt), 0, 1, 0, 1 } };
-    vkCreateImageView(vkc.dev, &vi, NULL, &m->view);
-    m->w = w; m->h = h; m->fmt = fmt; m->used = 1; m->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        .subresourceRange = { vasp(fmt), 0, (uint32_t)levels, 0, 1 } };
+    if (vkCreateImageView(vkc.dev, &vi, NULL, &m->view) != VK_SUCCESS) {
+        LOG("vk: cannot make a view of a %dx%d image\n", w, h);
+        vkDestroyImage(vkc.dev, m->img, NULL); vkFreeMemory(vkc.dev, m->mem, NULL); memset(m, 0, sizeof *m); return 0;
+    }
+    m->w = w; m->h = h; m->fmt = fmt; m->used = 1; m->layout = VK_IMAGE_LAYOUT_UNDEFINED; m->bytes = mr.size;
     if (fmt != DF_D32F && tex_array) {
         VkDescriptorImageInfo ii = { nearest_samp, m->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         VkWriteDescriptorSet wr = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = tex_array, .dstBinding = 0, .dstArrayElement = (uint32_t)k,
@@ -534,6 +545,15 @@ dtex vkd_tex_new(int w, int h, int fmt) {
     }
     return (dtex)(k + 1);
 }
+dtex vkd_tex_new(int w, int h, int fmt) { return tex_new(w, h, fmt, 1); }
+dtex vkd_tex_new_mips(int w, int h, int levels) { dtex t = tex_new(w, h, DF_RGBA8, levels); if (t) IM(t)->pack = 1; return t; }
+size_t vkd_tex_need(int w, int h, int levels) {   /* asked of an image that gets no memory */
+    VkImageCreateInfo ii = image_info(w, h, DF_RGBA8, levels); VkImage im; VkMemoryRequirements mr;
+    if (vkCreateImage(vkc.dev, &ii, NULL, &im) != VK_SUCCESS) return 0;
+    vkGetImageMemoryRequirements(vkc.dev, im, &mr); vkDestroyImage(vkc.dev, im, NULL);
+    return (size_t)mr.size;
+}
+size_t vkd_tex_retiring(void) { return (size_t)pack_retiring; }
 void vkd_tex_free(dtex t) {
     vimg *m = IM(t); if (!m) return;
     if (pass_on && (pass_c == t || pass_z == t)) end_pass();
@@ -543,6 +563,7 @@ void vkd_tex_free(dtex t) {
         fbc[i] = fbc[--nfbc];
     } else i++;
     if (s->ntrash >= 510) { finish(); s = &slot[cs]; cmd(); }
+    s->trash[s->ntrash].pack = m->pack ? m->bytes : 0; pack_retiring += s->trash[s->ntrash].pack;
     s->trash[s->ntrash].kind = 0; s->trash[s->ntrash].idx = (int)(m - img); s->trash[s->ntrash].h0 = (u64)m->img; s->trash[s->ntrash].h1 = (u64)m->mem; s->trash[s->ntrash].h2 = (u64)m->view; s->ntrash++;
     memset(m, 0, sizeof *m); m->used = 2;
 }
@@ -553,6 +574,16 @@ void vkd_tex_upload(dtex t, int x, int y, int w, int h, const u32 *pix) {
     VkBufferImageCopy bc = { .bufferOffset = off, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageOffset = { x, y, 0 }, .imageExtent = { (uint32_t)w, (uint32_t)h, 1 } };
     if (!IM(t)) return;
     vkCmdCopyBufferToImage(xfer(), b, IM(t)->img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
+}
+int vkd_tex_upload_level(dtex t, int level, int w, int y, int rows, const u32 *pix) {
+    if (!IM(t)) return 0;
+    VkBuffer b; u32 off; u8 *p = stage_alloc((u32)w * rows * 4, &b, &off); if (!p) return 0;
+    memcpy(p, pix, (size_t)w * rows * 4);
+    end_pass(); barrier_to(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);   /* all levels */
+    VkBufferImageCopy bc = { .bufferOffset = off, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level, 0, 1 },
+                             .imageOffset = { 0, y, 0 }, .imageExtent = { (uint32_t)w, (uint32_t)rows, 1 } };
+    vkCmdCopyBufferToImage(xfer(), b, IM(t)->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
+    return 1;
 }
 int vkd_max_dim(void) { VkPhysicalDeviceProperties pr; vkGetPhysicalDeviceProperties(vkc.phys, &pr); return (int)pr.limits.maxImageDimension2D; }
 void vkd_clear_color(dtex t, float r, float g, float b, float a) {

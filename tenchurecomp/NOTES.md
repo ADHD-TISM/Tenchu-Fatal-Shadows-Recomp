@@ -506,3 +506,16 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
   uses (TOP, ROW, ...). MENU_TEST m<x>x<y> moves, c<x>x<y> clicks, r<x>x<y> right-clicks (the value before).
 - L1/R1 or Q/E: tab. Triangle/Delete: the setting's default (recomplauncher.json's). Reset settings leaves the layouts.
 - MENU_TEST also takes prev and next (tabs); up and down stay inside the tab. C_ACCENT is this game's colour.
+
+## HD textures (2026-12-29)
+
+- texpack.c/h and hdpack.py come from the WRC port. The name is a hash of the decoded level 0 pixels and size (texpack_hash).
+- gs_gl.c: texture_from_memory sets the entry's hash (tc_last); the flush asks texpack_get and scales size, region and
+  texel coordinates by K. mmin 8 = a pack picture: one image with its own mips, sampled by samplehd in the draw shader.
+- Only palette textures get a hash: all the disc's are. True colour is a movie's picture (one route wrote 1,691).
+- With a pack on, level 0 is decoded even for a batch drawn wholly from smaller mips (skip0): the name needs it.
+- hdextract.py: K2Tx (ARC, STAGE, ELF) and "Activision PS2 MDL" (STAGE .SMP) hold all textures, no mips, nothing packed.
+  Up to 2 more palettes may follow a K2Tx's first one (enemies in other clothes); no header field counts them.
+  104 of 114 textures of a mission 1 run and 108 of 113 of chapter 2-1's have the same hash (then 111 with the palettes). The rest: leftover memory beside menu pages, run-time palettes.
+- hdpack.py limit(): the model turned the menu's thin grey lines white; colours stay within 8 of the original's 3 x 3 range.
+  match(): the model also made pictures 2 of 255 darker and a little bluer; each area gets its average back.

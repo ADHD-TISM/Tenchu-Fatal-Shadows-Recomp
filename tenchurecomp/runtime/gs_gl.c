@@ -26,6 +26,7 @@
 #include "rt.h"
 #include "gs.h"
 #include "config.h"
+#include "texpack.h"
 #include "gs_fsr_gl.h"   /* FSR 1's two shaders (AMD, MIT), made by tools/shaders.py */
 #include "gsdev.h"
 #include <x86intrin.h>
@@ -498,11 +499,12 @@ static const char *fs_src =
     "}\n"
     "vec4 fetchl(int l, ivec2 c) {\n"
     "  ivec2 sz = max(ivec2(u_tsize) >> l, ivec2(1));\n"
-    "  ivec4 rg = (l == 0 || u_wrap.x == 3) ? u_region : (u_region >> l);\n"
+    "  ivec4 rg = (l == 0 || (u_wrap.x == 3 && u_mmin != 8)) ? u_region : (u_region >> l);\n"
     "  c.x = wrapc(c.x, u_wrap.x, rg.x, rg.y, sz.x);\n"
     "  c.y = wrapc(c.y, u_wrap.y, rg.z, rg.w, sz.y);\n"
     "  vec4 t;\n"
     "  if (l == 0) t = texelFetch(u_tex, clamp(ivec2(vec2(c) * u_tmap.xy + u_tmap.zw) + g_sub, ivec2(0), textureSize(u_tex, 0) - 1), 0);\n"
+    "  else if (u_mmin == 8) t = texelFetch(u_tex, min(c, sz - 1), l);\n"   /* a texture pack: the levels are in one image */
     "  else if (l == 1) t = texelFetch(u_mip1, c, 0); else if (l == 2) t = texelFetch(u_mip2, c, 0);\n"
     "  else if (l == 3) t = texelFetch(u_mip3, c, 0); else if (l == 4) t = texelFetch(u_mip4, c, 0);\n"
     "  else if (l == 5) t = texelFetch(u_mip5, c, 0); else t = texelFetch(u_mip6, c, 0);\n"
@@ -511,11 +513,31 @@ static const char *fs_src =
     "  return t;\n"
     "}\n"
     "vec4 fetch(ivec2 c) { return fetchl(0, c); }\n"
-    "vec4 samplel(int l, vec2 uv0, bool lin) {\n"
+    "vec4 samplef(int l, vec2 uv0, bool lin) {\n"
     "  vec2 uv = uv0 / float(1 << l);\n"
     "  if (!lin) return fetchl(l, ivec2(floor(uv)));\n"
     "  vec2 p = uv - 0.5; ivec2 i = ivec2(floor(p)); vec2 f = p - floor(p);\n"
-    "  return floor(mix(mix(fetchl(l, i), fetchl(l, i + ivec2(1, 0)), f.x), mix(fetchl(l, i + ivec2(0, 1)), fetchl(l, i + ivec2(1, 1)), f.x), f.y));\n"
+    "  return mix(mix(fetchl(l, i), fetchl(l, i + ivec2(1, 0)), f.x), mix(fetchl(l, i + ivec2(0, 1)), fetchl(l, i + ivec2(1, 1)), f.x), f.y);\n"
+    "}\n"
+    "vec4 samplel(int l, vec2 uv0, bool lin) { return floor(samplef(l, uv0, lin)); }\n"
+    /* a texture pack's picture: its own mip levels, chosen by texels a pixel. Up to 4 samples along the longer side
+       of the pixel's footprint: one alone blurs ground and walls seen at a slant */
+    "vec4 samplehd(vec2 uv, vec2 dx, vec2 dy) {\n"
+    /* the pixel is an ellipse in the texture: mj and mn its half axes, ax along the longer one */
+    "  float e = dot(dx, dx) + dot(dy, dy), d = 2.0 * abs(dx.x * dy.y - dx.y * dy.x);\n"
+    "  float p1 = sqrt(e + d), p2 = sqrt(max(e - d, 0.0)), mj = 0.5 * (p1 + p2), mn = 0.5 * (p1 - p2);\n"
+    "  float u = dx.x * dx.x + dy.x * dy.x - dx.y * dx.y - dy.y * dy.y, v = 2.0 * (dx.x * dx.y + dy.x * dy.y);\n"
+    "  float an = abs(u) + abs(v) > 0.0 ? 0.5 * atan(v, u) : 0.0; vec2 ax = vec2(cos(an), sin(an)) * mj;\n"
+    "  float mi = max(max(mn, mj / 4.0), 1.0); int n = int(clamp(ceil(mj / mi - 0.01), 1.0, 4.0));\n"
+    "  float lod = clamp(log2(mi), 0.0, float(u_mxl)); int l0 = int(floor(lod)); float f = lod - floor(lod);\n"
+    "  ax /= float(n); vec4 t = vec4(0.0);\n"
+    "  for (int i = 0; i < n; i++) {\n"
+    "    vec2 p = uv + ax * (float(i) - 0.5 * float(n - 1));\n"
+    "    vec4 q = samplef(l0, p, l0 > 0 || mj > 1.0 || u_linear == 1);\n"
+    "    if (f > 0.0) q = mix(q, samplef(min(l0 + 1, u_mxl), p, true), f);\n"
+    "    t += q;\n"
+    "  }\n"
+    "  return floor(t / float(n) + 0.01);\n"
     "}\n"
     "bool atest(float a) {\n"
     "  int ia = int(a);\n"
@@ -528,6 +550,7 @@ static const char *fs_src =
     "  vec4 col = floor(v_col);\n"
     "  if (u_tme == 1) {\n"
     "    vec2 uv = u_fst == 1 ? v_tex.xy : v_tex.xy / v_tex.z * u_tsize;\n"
+    "    vec2 tdx = dFdx(uv), tdy = dFdy(uv);\n"
     "    if (u_snap > 1) {\n"   /* address the texture as at the block's GS sample point */
     "      ivec2 k = ivec2(gl_FragCoord.xy) % u_snap; vec2 d = dFdx(uv) * float(k.x) + dFdy(uv) * float(k.y);\n"
     "      uv -= d;\n"
@@ -535,7 +558,8 @@ static const char *fs_src =
     "    }\n"
     "    vec4 t;\n"
     "    float lod = u_lcm == 1 ? u_mipk : log2(1.0 / max(abs(u_fst == 1 ? 1.0 : v_tex.z), 1e-30)) * float(1 << u_mipl) + u_mipk;\n"
-    "    if (u_mxl == 0 || lod <= 0.0) t = samplel(0, uv, u_linear == 1);\n"
+    "    if (u_mmin == 8) t = samplehd(uv, tdx, tdy);\n"
+    "    else if (u_mxl == 0 || lod <= 0.0) t = samplel(0, uv, u_linear == 1);\n"
     "    else {\n"
     "      bool inlin = u_mmin == 4 || u_mmin == 5, between = u_mmin == 3 || u_mmin == 5;\n"
     "      lod = min(lod, float(u_mxl));\n"
@@ -941,10 +965,12 @@ typedef struct {
     int used;
     u32 tbp, tbw, tpsm, tw, th, cbp, cpsm, csa, clut_hash, ta0, ta1, aem;
     u32 gen; u64 stamp;
+    u64 hash;                      /* of the decoded pixels: a texture pack's file name (0 = not needed) */
     u64 vhash;                     /* hash of the local memory blocks it was decoded from (0 = none) */
     dtex tex;
 } tcache;
 static tcache tc[NTC];
+static tcache *tc_last = tc;       /* the entry texture_from_memory gave last */
 static u64 tc_clock, n_decodes, n_same_content;
 
 /* Mat Hoffman 2 uploads its textures again every frame (one per VIF1
@@ -985,7 +1011,7 @@ static dtex texture_from_memory(const gs_draw_state *s) {
         tcache *e = &tc[tc_hint[hk]];
         if (e->used && TC_KEY_EQ(e, s)) {
             e->stamp = ++tc_clock;
-            if (e->gen == g) return e->tex;
+            if (e->gen == g) return (tc_last = e)->tex;
             old = e;
             goto decode;
         }
@@ -996,7 +1022,7 @@ static dtex texture_from_memory(const gs_draw_state *s) {
         if (TC_KEY_EQ(e, s)) {
             e->stamp = ++tc_clock;
             tc_hint[hk] = (u16)i;
-            if (e->gen == g) return e->tex;
+            if (e->gen == g) return (tc_last = e)->tex;
             old = e; free_e = 0;   /* same texture, stale: decode into it */
             goto decode;
         }
@@ -1009,7 +1035,7 @@ decode:;
     u64 vh = vram_hash(b0, b1);
     if (vh && e->used && e->vhash == vh && TC_KEY_EQ(e, s)) {   /* uploaded again, same bytes */
         e->gen = g; n_same_content++;
-        return e->tex;
+        return (tc_last = e)->tex;
     }
     e->vhash = vh;
     u32 w = 1u << s->tw, h = 1u << s->th;
@@ -1022,10 +1048,13 @@ decode:;
     e->ta0 = s->ta0; e->ta1 = s->ta1; e->aem = s->aem; e->gen = g; e->stamp = ++tc_clock;
     u32 *pix = malloc((size_t)w * h * 4);
     gs_decode_texture(s, pix);
+    /* only palette textures: all the disc's are (tools/hdextract.py). True colour is a movie's picture, new each frame */
+    e->hash = texpack_active() && s->tpsm >= PSMT8 && s->tpsm <= PSMT4HH ? texpack_hash(pix, w, h) : 0;
+    if (e->hash) texpack_dump(e->hash, pix, w, h);
     dev_tex_upload(e->tex, 0, 0, (int)w, (int)h, pix);
     free(pix);
     n_decodes++;
-    return e->tex;
+    return (tc_last = e)->tex;
 }
 
 /* ---- batching ------------------------------------------------------------------ */
@@ -1361,6 +1390,23 @@ static dtex gl_dev_tex_new(int w, int h, int fmt) {
     return new_tex(w, h, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
 }
 static void gl_dev_tex_free(dtex t) { if (!t) return; fbo_forget(t); cglDeleteTextures(1, &t); }
+static void gl_errors_clear(void) { for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {} }   /* a lost context never runs out */
+static dtex gl_dev_tex_new_mips(int w, int h, int levels) {
+    gl_errors_clear();   /* only this allocation's errors below */
+    GLuint t = new_tex(w, h, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);   /* bound */
+    for (int l = 1; l < levels; l++) glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA8, w >> l, h >> l, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    if (glGetError() != GL_NO_ERROR) { cglDeleteTextures(1, &t); return 0; }   /* out of memory: no half texture */
+    glTexParameteri(GL_TEXTURE_2D, 0x813D /* GL_TEXTURE_MAX_LEVEL */, levels - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);   /* texelFetch of a level wants them all */
+    return t;
+}
+static int gl_dev_tex_upload_level(dtex t, int level, int w, int y, int rows, const u32 *pix) {
+    gl_errors_clear();
+    cglBindTexture(GL_TEXTURE_2D, t);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexSubImage2D(GL_TEXTURE_2D, level, 0, y, w, rows, GL_RGBA, GL_UNSIGNED_BYTE, pix);
+    return glGetError() == GL_NO_ERROR;
+}
 static void gl_dev_tex_upload(dtex t, int x, int y, int w, int h, const u32 *pix) {
     cglBindTexture(GL_TEXTURE_2D, t);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -1500,9 +1546,9 @@ static void gl_dev_draw_batch(const dev_batch *b, const gs_vertex *v, u32 n) {
     U1f(U.half, u->half);
     U1f(U.yoff, u->yoff);
     U1i(U.tme, u->tme);
-    U1i(U.mxl, u->mxl);
+    U1i(U.mxl, u->mxl); U1i(U.mmin, u->mmin);   /* always: 8 is a texture pack's picture, also one with a single level */
     if (u->mxl) {
-        U1i(U.mmin, u->mmin); U1i(U.lcm, u->lcm); U1i(U.mipl, u->mipl); U1f(U.mipk, u->mipk);
+        U1i(U.lcm, u->lcm); U1i(U.mipl, u->mipl); U1f(U.mipk, u->mipk);
         for (int k = 1; k <= u->mxl; k++) { cglActiveTexture(GL_TEXTURE0 + k); cglBindTexture(GL_TEXTURE_2D, b->tex[k]); }
     }
     cglActiveTexture(GL_TEXTURE0);
@@ -1596,6 +1642,12 @@ void vkd_draw_batch(const dev_batch *, const gs_vertex *, u32);
 int vkd_init(void); void vkd_end_frame(void);
 void vkd_present(dtex src, float u0, float v0, float u1, float v1, int cw, int ch, int vx, int vy, int vw, int vh, int filter, int repeat, dtex menu, const float *mrect);
 dtex dev_tex_new(int w, int h, int f) { return g_vkdev ? vkd_tex_new(w, h, f) : gl_dev_tex_new(w, h, f); }
+dtex vkd_tex_new_mips(int, int, int); int vkd_tex_upload_level(dtex, int, int, int, int, const u32 *);
+size_t vkd_tex_need(int, int, int); size_t vkd_tex_retiring(void);
+dtex dev_tex_new_mips(int w, int h, int levels) { return g_vkdev ? vkd_tex_new_mips(w, h, levels) : gl_dev_tex_new_mips(w, h, levels); }
+size_t dev_tex_need(int w, int h, int levels) { return g_vkdev ? vkd_tex_need(w, h, levels) : 0; }
+size_t dev_tex_retiring(void) { return g_vkdev ? vkd_tex_retiring() : 0; }
+int dev_tex_upload_level(dtex t, int l, int w, int y, int rows, const u32 *p) { return g_vkdev ? vkd_tex_upload_level(t, l, w, y, rows, p) : gl_dev_tex_upload_level(t, l, w, y, rows, p); }
 void dev_tex_free(dtex t) { if (g_vkdev) vkd_tex_free(t); else gl_dev_tex_free(t); }
 void dev_tex_upload(dtex t, int x, int y, int w, int h, const u32 *p) { if (g_vkdev) vkd_tex_upload(t, x, y, w, h, p); else gl_dev_tex_upload(t, x, y, w, h, p); }
 void dev_clear_color(dtex t, float r, float g, float b, float a) { if (g_vkdev) vkd_clear_color(t, r, g, b, a); else gl_dev_clear_color(t, r, g, b, a); }
@@ -1932,6 +1984,7 @@ static void gsgl_flush_(void) {
      * reach level 0 (LOD >= 1 everywhere: Q is linear in screen space, so the
      * largest |Q| is at a vertex), level 0 is not decoded at all. */
     dtex miptex[7] = { 0 };
+    const texrep *rep = 0;
     u32 mxl_use = st.tme && st.mxl && st.mmin >= 2 ? st.mxl : 0;
     float mipk = (float)((st.mipk & 0x800) ? (int)st.mipk - 0x1000 : (int)st.mipk) / 16.0f;
     int skip0 = 0;
@@ -1945,6 +1998,7 @@ static void gsgl_flush_(void) {
         }
         skip0 = lodmin >= 1.0f;
         if (skip0) n_mip_skip0++;
+        if (texpack_wanted()) skip0 = 0;   /* its name is the hash of level 0 */
         n_mip_batches++;
     }
     if (st.tme) {
@@ -1964,6 +2018,8 @@ static void gsgl_flush_(void) {
             }
         } else {
             tex = skip0 ? dummy_tex() : texture_from_memory(&st);
+            /* a texture pack's larger picture (now: the mip loop below moves tc_last) */
+            if (!skip0 && tc_last->hash) rep = texpack_get(tc_last->hash, 1u << st.tw, 1u << st.th);
             if (S > 1 && g_cfg.scaled_2d && st.prim == 2 && n == 6 && st.mmag && !st.mxl && xmin == (float)st.scx0 && xmax == (float)st.scx1 + 1 &&
                 ymin == (float)st.scy0 && ymax == (float)st.scy1 + 1 && flat_rects(vb, n)) picture_clamp(&st, vb);
         }
@@ -2091,6 +2147,22 @@ static void gsgl_flush_(void) {
     }
 
     ft_state += __rdtsc() - tc0; tc0 = __rdtsc();
+    if (rep) {
+        /* The replacement is K times the original: the shader addresses it as a K times larger texture, so the size,
+           the region and (texel coordinates) the vertices scale. Its own mip chain, chosen by screen derivatives
+           (mmin 8, which the GS does not have), stands in for the game's. */
+        int K = rep->K;
+        B.u.snap = 0;   /* the pack's detail is the point: not held to the PS2 sample (menus and HUD at 1x) */
+        for (int k = 0; k < rep->levels; k++) B.tex[k] = rep->tex;   /* one image; the shader picks its mip level */
+        B.u.mxl = rep->levels - 1; B.u.mmin = 8;
+        B.u.tsize[0] *= (float)K; B.u.tsize[1] *= (float)K;
+        for (int a = 0; a < 2; a++) {
+            int *mn = &B.u.region[2 * a], *mx = &B.u.region[2 * a + 1];
+            if (B.u.wrap[a] == 2) { *mn *= K; *mx = *mx * K + K - 1; }            /* region clamp */
+            else if (B.u.wrap[a] == 3) { *mn = (*mn * K) | (K - 1); *mx *= K; }   /* region repeat: mask, fix */
+        }
+        if (B.u.fst) for (u32 i = 0; i < n; i++) { vb[i].s *= (float)K; vb[i].t *= (float)K; }
+    }
     B.lines = st.prim == 1;
     const gs_vertex *dv = vb;
     if (B.lines && (S > 1 || date || big)) {   /* upscaled (or a batch drawn in runs, below): a GS line is one GS pixel thick, so draw it as a quad S rows (or columns) wide.
@@ -2443,6 +2515,7 @@ void gsgl_present_rect(u32 fbp, u32 fbw, u32 psm, u32 dbx, u32 dby, u32 w, u32 h
     if (ft_from == ~0ull) ft_from = getenv("FT_FROM") ? strtoull(getenv("FT_FROM"), 0, 10) : 0;
     if (g_frame == ft_from) { memset(g_tw, 0, sizeof g_tw); ft_tex = ft_state = ft_draw = ft_present = n_selfcopy = 0; ft_from_cyc = __rdtsc(); }
     u64 c = __rdtsc(); present_rect_(fbp, fbw, psm, dbx, dby, w, h); ft_present += __rdtsc() - c;
+    texpack_frame();
     { int ws_active(void); frame_ws = ws_active(); }   /* the next frame's shape */
 }
 /* a new internal resolution (in-game menu): every target gives its drawing back

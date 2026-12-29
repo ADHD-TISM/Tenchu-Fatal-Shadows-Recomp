@@ -109,6 +109,26 @@ picks a 3440x1440 monitor, else a second monitor, else the primary one. A
 monitor that is not connected falls back to the primary one. The change
 applies at the next start.
 
+## HD textures (experimental)
+
+The game can draw larger pictures in place of its own textures. No pack comes
+with it: textures are the game's art, so you make a pack from your own disc.
+Packs made for PCSX2 do not work here.
+
+1. Get the textures. Either run
+   `python tenchurecomp/tools/hdextract.py <disc image> <game folder>` (needs
+   numpy and Pillow), or set `texture_dump = 1` in `tenchu.ini` and play. They
+   go to `textures\dump` in the game folder, one PNG each.
+2. Put a PNG with the same name, 2, 4 or 8 times the size, into
+   `textures\pack`. `python -I tenchurecomp/tools/hdpack.py <game folder>
+   --upscaler <realesrgan-ncnn-vulkan.exe>` makes them all at 4 times.
+3. Start the game. "HD textures" in the Esc menu (Display) switches the pack
+   on and off.
+
+`texture_memory` in `tenchu.ini` is the graphics memory in MB a pack may use
+(2048; 64 to 16384). Lower it on a card with 4 GB or less. Movies stay as
+they are.
+
 ## Screenshots
 
 F12 saves the picture at window resolution into the `screenshots` folder in

@@ -40,7 +40,7 @@ static volatile int open_request;
 /* ---- items ---------------------------------------------------------------------- */
 /* in tab order: a tab is the rows from its first one to the next tab's */
 enum { IT_RESUME, IT_SKIP, IT_GOD, IT_RESET, IT_EXIT,
-       IT_WIDE, IT_FULL, IT_SCALE, IT_FILTER, IT_VSYNC, IT_ASPECT, IT_2D, IT_MONITOR,
+       IT_WIDE, IT_FULL, IT_SCALE, IT_FILTER, IT_VSYNC, IT_ASPECT, IT_2D, IT_HD, IT_MONITOR,
        IT_VOLUME,
        IT_PAD, IT_RUMBLE, IT_DEADZONE, IT_PAD1, IT_PAD2, IT_REMAP, IT_KEYS,
        IT_LOGS, IT_COPYLOG, IT_ABOUT, IT_N };
@@ -50,7 +50,7 @@ static const char *const tab_name[TAB_N] = { "Game", "Display", "Sound", "Contro
 static int tab_of(int i) { int t = 0; while (i >= tab_first[t + 1]) t++; return t; }
 static const char *const label[IT_N] = {
     "Resume", "Skip intro movie", "God mode", "Reset settings", "Exit game",
-    "Widescreen", "Window mode", "3D resolution", "Filter", "Vsync", "Picture shape", "Menus and HUD", "Monitor",
+    "Widescreen", "Window mode", "3D resolution", "Filter", "Vsync", "Picture shape", "Menus and HUD", "HD textures", "Monitor",
     "Volume",
     "Gamepad", "Vibration", "Stick dead zone", "Player 1 pad", "Player 2 pad", "Remap controller", "Remap keyboard and mouse",
     "Open log folder", "Copy log", "About",
@@ -68,6 +68,7 @@ static const char *const help[IT_N] = {
     [IT_VSYNC] = "Shows frames in step with a 60 or 120 Hz screen, which stops tearing.",
     [IT_ASPECT] = "Keep shape leaves black bars where the picture does not fit. Stretch fills the window.",
     [IT_2D] = "At 3D resolution makes menus, text and movies clearer. Original keeps the PS2's pixels.",
+    [IT_HD] = "Draws the larger pictures in the game folder's textures\\pack in place of the PS2's textures.",
     [IT_MONITOR] = "The monitor the game opens on. A change counts from the next start.",
     [IT_VOLUME] = "The volume of the whole game.",
     [IT_PAD] = "Off ignores all gamepads. The keyboard always works.",
@@ -184,7 +185,7 @@ static int copy_log(void) {
 }
 static const char *const ini_key[IT_N] = {
     [IT_WIDE] = "widescreen", [IT_ASPECT] = "aspect", [IT_FILTER] = "filter", [IT_FULL] = "fullscreen",
-    [IT_VSYNC] = "vsync", [IT_SCALE] = "scale", [IT_2D] = "layers_2d", [IT_VOLUME] = "volume", [IT_PAD] = "gamepad",
+    [IT_VSYNC] = "vsync", [IT_SCALE] = "scale", [IT_2D] = "layers_2d", [IT_HD] = "texture_pack", [IT_VOLUME] = "volume", [IT_PAD] = "gamepad",
     [IT_RUMBLE] = "rumble", [IT_DEADZONE] = "deadzone", [IT_PAD1] = "pad1", [IT_PAD2] = "pad2", [IT_SKIP] = "skip_intro",
     [IT_MONITOR] = "monitor", [IT_GOD] = "god_mode",
 };
@@ -222,6 +223,7 @@ static int choice(int i, int *n) {
     case IT_SCALE: *n = gsgl_scale_max() + 1; return gsgl_scale_match() ? *n - 1 : gsgl_scale() - 1;
     case IT_MONITOR: *n = 2 + gsgl_monitor_count(); return monitor_index();
     case IT_2D: *n = 2; return g_cfg.scaled_2d;
+    case IT_HD: *n = 2; return g_cfg.texture_pack;
     case IT_SKIP: *n = SKIP_COUNT; return g_cfg.skip_intro;
     case IT_VOLUME: *n = 100; return g_spu_volume;
     case IT_PAD: *n = 2; return g_cfg.gamepad;
@@ -256,6 +258,7 @@ static void value_text(int i, char *out, size_t n) {
         else snprintf(out, n, "%dx%s", gsgl_scale(), gsgl_scale() == 1 ? " (PS2)" : "");
         break;
     case IT_2D: snprintf(out, n, "%s", g_cfg.scaled_2d ? "At 3D resolution" : "Original"); break;
+    case IT_HD: { int texpack_count(void); snprintf(out, n, "%s", !g_cfg.texture_pack ? "Off" : texpack_count() ? "On" : "On (no pack found)"); break; }
     case IT_VOLUME: snprintf(out, n, "%d%%", g_spu_volume); break;
     case IT_PAD: snprintf(out, n, "%s", g_cfg.gamepad ? "On" : "Off"); break;
     case IT_RUMBLE: snprintf(out, n, "%s", g_cfg.rumble ? "On" : "Off"); break;
@@ -280,6 +283,7 @@ static void ini_value(int i, char *out, size_t n) {
     case IT_MONITOR: snprintf(out, n, "%s", g_cfg.monitor[0] ? g_cfg.monitor : "auto"); break;
     case IT_SCALE: if (gsgl_scale_match()) snprintf(out, n, "auto"); else snprintf(out, n, "%d", gsgl_scale()); break;
     case IT_2D: snprintf(out, n, "%s", g_cfg.scaled_2d ? "scaled" : "native"); break;
+    case IT_HD: snprintf(out, n, "%d", g_cfg.texture_pack); break;
     case IT_VOLUME: snprintf(out, n, "%d", g_spu_volume); break;
     case IT_PAD1: snprintf(out, n, "%s", g_cfg.pad1 ? "gamepad2" : "gamepad1"); break;
     case IT_PAD2: snprintf(out, n, "%s", g_cfg.pad2 == 0 ? "off" : g_cfg.pad2 == 2 ? "gamepad1" : "gamepad2"); break;
@@ -313,6 +317,7 @@ static void change(int i, int dir) {
         if (s > max + 1) s = 1;
         gsgl_request_scale(s > max ? SCALE_MATCH : s); break; }
     case IT_2D: g_cfg.scaled_2d = !g_cfg.scaled_2d; break;
+    case IT_HD: g_cfg.texture_pack = !g_cfg.texture_pack; break;
     case IT_VOLUME: { int v = g_spu_volume + dir * 10; if (v < 0) v = 0; if (v > 100) v = 100;
                       if (v == g_spu_volume) return; g_spu_volume = v; break; }
     case IT_PAD: g_cfg.gamepad = !g_cfg.gamepad; break;
@@ -342,6 +347,7 @@ static void set_default(int i) {
     case IT_MONITOR: g_cfg.monitor[0] = 0; break;
     case IT_SCALE: gsgl_request_scale(2); break;
     case IT_2D: g_cfg.scaled_2d = 1; break;
+    case IT_HD: g_cfg.texture_pack = 1; break;
     case IT_VOLUME: g_spu_volume = 100; break;
     case IT_PAD: g_cfg.gamepad = 1; break;
     case IT_RUMBLE: g_cfg.rumble = 1; break;

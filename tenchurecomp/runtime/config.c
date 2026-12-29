@@ -17,7 +17,7 @@ int g_gs_thread_cfg = 1;   /* gsthread.c: 0 = graphics on the EE thread */
         [CFG_RS_UP] = { VK_NUMPAD8 }, [CFG_RS_DOWN] = { VK_NUMPAD2 }, [CFG_RS_LEFT] = { VK_NUMPAD4 }, [CFG_RS_RIGHT] = { VK_NUMPAD6 }, \
     }
 bmx2_cfg g_cfg = {
-    .scale = 0, .window_w = 0, .window_h = 0, .fullscreen = 0, .stretch = 0, .filter = FILTER_SMOOTH, .scaled_2d = 1,
+    .scale = 0, .window_w = 0, .window_h = 0, .fullscreen = 0, .stretch = 0, .filter = FILTER_SMOOTH, .scaled_2d = 1, .texture_pack = 1, .texture_memory = 2048,
     .frame_limit = 1, .vsync = 1, .gamepad = 1, .deadzone = -1, .pad2 = 1, .rumble = 1, .mouse_look = 1, .mouse_sens = 4,
     .keys = KEY_DEFAULTS,
 #define PAD_DEFAULTS { \
@@ -235,6 +235,9 @@ static void set(const char *k, char *v, int line) {
     else if (!_stricmp(k, "filter")) g_cfg.filter = !_stricmp(v, "nearest") ? FILTER_NEAREST : !_stricmp(v, "bilinear") ? FILTER_BILINEAR
                                   : !_stricmp(v, "sharp") ? FILTER_SHARP : !_stricmp(v, "fsr") ? FILTER_FSR : FILTER_SMOOTH;
     else if (!_stricmp(k, "layers_2d")) g_cfg.scaled_2d = !_stricmp(v, "scaled");
+    else if (!_stricmp(k, "texture_dump")) g_cfg.texture_dump = as_bool(v);
+    else if (!_stricmp(k, "texture_pack")) g_cfg.texture_pack = as_bool(v);
+    else if (!_stricmp(k, "texture_memory")) number(v, 64, 16384, &g_cfg.texture_memory);
     else if (!_stricmp(k, "frame_limit")) g_cfg.frame_limit = as_bool(v);
     else if (!_stricmp(k, "vsync")) g_cfg.vsync = as_bool(v);
     else if (!_stricmp(k, "renderer")) g_cfg.vulkan = !_stricmp(v, "vulkan");

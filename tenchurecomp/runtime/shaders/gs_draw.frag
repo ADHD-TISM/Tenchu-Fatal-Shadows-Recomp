@@ -59,11 +59,12 @@ int wrapc(int c, int m, int mn, int mx, int sz) {
 }
 vec4 fetchl(int l, ivec2 c) {
   ivec2 sz = max(ivec2(u_tsize) >> l, ivec2(1));
-  ivec4 rg = (l == 0 || u_wrap.x == 3) ? u_region : (u_region >> l);
+  ivec4 rg = (l == 0 || (u_wrap.x == 3 && u_mmin != 8)) ? u_region : (u_region >> l);
   c.x = wrapc(c.x, u_wrap.x, rg.x, rg.y, sz.x);
   c.y = wrapc(c.y, u_wrap.y, rg.z, rg.w, sz.y);
   vec4 t;
   if (l == 0) t = texelFetch(u_tex, clamp(ivec2(vec2(c) * u_tmap.xy + u_tmap.zw) + g_sub, ivec2(0), textureSize(u_tex, 0) - 1), 0);
+  else if (u_mmin == 8) t = texelFetch(u_tex, min(c, sz - 1), l);
   else if (l == 1) t = texelFetch(u_mip1, c, 0); else if (l == 2) t = texelFetch(u_mip2, c, 0);
   else if (l == 3) t = texelFetch(u_mip3, c, 0); else if (l == 4) t = texelFetch(u_mip4, c, 0);
   else if (l == 5) t = texelFetch(u_mip5, c, 0); else t = texelFetch(u_mip6, c, 0);
@@ -72,11 +73,28 @@ vec4 fetchl(int l, ivec2 c) {
   return t;
 }
 vec4 fetch(ivec2 c) { return fetchl(0, c); }
-vec4 samplel(int l, vec2 uv0, bool lin) {
+vec4 samplef(int l, vec2 uv0, bool lin) {
   vec2 uv = uv0 / float(1 << l);
   if (!lin) return fetchl(l, ivec2(floor(uv)));
   vec2 p = uv - 0.5; ivec2 i = ivec2(floor(p)); vec2 f = p - floor(p);
-  return floor(mix(mix(fetchl(l, i), fetchl(l, i + ivec2(1, 0)), f.x), mix(fetchl(l, i + ivec2(0, 1)), fetchl(l, i + ivec2(1, 1)), f.x), f.y));
+  return mix(mix(fetchl(l, i), fetchl(l, i + ivec2(1, 0)), f.x), mix(fetchl(l, i + ivec2(0, 1)), fetchl(l, i + ivec2(1, 1)), f.x), f.y);
+}
+vec4 samplel(int l, vec2 uv0, bool lin) { return floor(samplef(l, uv0, lin)); }
+vec4 samplehd(vec2 uv, vec2 dx, vec2 dy) {
+  float e = dot(dx, dx) + dot(dy, dy), d = 2.0 * abs(dx.x * dy.y - dx.y * dy.x);
+  float p1 = sqrt(e + d), p2 = sqrt(max(e - d, 0.0)), mj = 0.5 * (p1 + p2), mn = 0.5 * (p1 - p2);
+  float u = dx.x * dx.x + dy.x * dy.x - dx.y * dx.y - dy.y * dy.y, v = 2.0 * (dx.x * dx.y + dy.x * dy.y);
+  float an = abs(u) + abs(v) > 0.0 ? 0.5 * atan(v, u) : 0.0; vec2 ax = vec2(cos(an), sin(an)) * mj;
+  float mi = max(max(mn, mj / 4.0), 1.0); int n = int(clamp(ceil(mj / mi - 0.01), 1.0, 4.0));
+  float lod = clamp(log2(mi), 0.0, float(u_mxl)); int l0 = int(floor(lod)); float f = lod - floor(lod);
+  ax /= float(n); vec4 t = vec4(0.0);
+  for (int i = 0; i < n; i++) {
+    vec2 p = uv + ax * (float(i) - 0.5 * float(n - 1));
+    vec4 q = samplef(l0, p, l0 > 0 || mj > 1.0 || u_linear == 1);
+    if (f > 0.0) q = mix(q, samplef(min(l0 + 1, u_mxl), p, true), f);
+    t += q;
+  }
+  return floor(t / float(n) + 0.01);
 }
 bool atest(float a) {
   int ia = int(a);
@@ -89,6 +107,7 @@ void main() {
   vec4 col = floor(v_col);
   if (u_tme == 1) {
     vec2 uv = u_fst == 1 ? v_tex.xy : v_tex.xy / v_tex.z * u_tsize;
+    vec2 tdx = dFdx(uv), tdy = dFdy(uv);
     if (u_snap > 1) {
       ivec2 k = ivec2(gl_FragCoord.xy) % u_snap; vec2 d = dFdx(uv) * float(k.x) + dFdy(uv) * float(k.y);
       uv -= d;
@@ -96,7 +115,8 @@ void main() {
     }
     vec4 t;
     float lod = u_lcm == 1 ? u_mipk : log2(1.0 / max(abs(u_fst == 1 ? 1.0 : v_tex.z), 1e-30)) * float(1 << u_mipl) + u_mipk;
-    if (u_mxl == 0 || lod <= 0.0) t = samplel(0, uv, u_linear == 1);
+    if (u_mmin == 8) t = samplehd(uv, tdx, tdy);
+    else if (u_mxl == 0 || lod <= 0.0) t = samplel(0, uv, u_linear == 1);
     else {
       bool inlin = u_mmin == 4 || u_mmin == 5, between = u_mmin == 3 || u_mmin == 5;
       lod = min(lod, float(u_mxl));
