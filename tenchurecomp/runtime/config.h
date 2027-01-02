@@ -23,6 +23,7 @@ void cfg_pad_defaults(void);
 void cfg_pad_value(int b, char *out, int n);   /* the ini value of control b's binding */
 
 /* keyboard and mouse buttons: keys[] holds virtual-key codes, tenchu.ini key_<control> = <key>[, <key>] */
+int cfg_arrow_free(int vk);            /* 1: no control uses this arrow key */
 const char *cfg_key_setting(int b);     /* "key_cross" */
 void cfg_key_defaults(void);            /* mouse look and speed too */
 void cfg_key_value(int b, int label, char *out, int n);   /* control b's keys: label 0 for tenchu.ini, 1 for the menu */
@@ -54,6 +55,7 @@ typedef struct {
     char monitor[64];       /* tenchu.ini monitor: "" = auto (the old rule), "primary", or part of a monitor's name */
     int filter;             /* FILTER_*: how the picture is scaled to the window */
     int scaled_2d;          /* layers_2d = scaled: menus, HUD and movies at the 3D resolution too (default); native: 1x */
+    int motion_blur;        /* 1 = the game's own blur in stealth kills (default); 0 = none (gs_gl.c) */
     int texture_dump;       /* write every texture the game draws to textures\dump (texpack.c) */
     int texture_pack;       /* draw the pictures of textures\pack in their place */
     int texture_memory;     /* MB of graphics memory for them */

@@ -743,6 +743,8 @@ static int read_host(int port, pad_in *p) {
         const u16 *bit = ctl_bit;
 #define KB(b) ((g_cfg.keys[b][0] && K(g_cfg.keys[b][0])) || (g_cfg.keys[b][1] && K(g_cfg.keys[b][1])))
         for (int k = 0; k < 16; k++) if (KB(k)) p->buttons |= bit[k];
+        static const int arrow[4] = { VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT };   /* CFG_UP to CFG_RIGHT */
+        for (int k = 0; k < 4; k++) if (K(arrow[k]) && cfg_arrow_free(arrow[k])) p->buttons |= bit[CFG_UP + k];
         int l = KB(CFG_LS_LEFT), r = KB(CFG_LS_RIGHT), u = KB(CFG_LS_UP), d = KB(CFG_LS_DOWN);
         if (l || r) p->lx = stick(l, r);
         if (u || d) p->ly = stick(u, d);

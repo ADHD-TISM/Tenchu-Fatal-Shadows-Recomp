@@ -17,7 +17,7 @@ int g_gs_thread_cfg = 1;   /* gsthread.c: 0 = graphics on the EE thread */
         [CFG_RS_UP] = { VK_NUMPAD8 }, [CFG_RS_DOWN] = { VK_NUMPAD2 }, [CFG_RS_LEFT] = { VK_NUMPAD4 }, [CFG_RS_RIGHT] = { VK_NUMPAD6 }, \
     }
 bmx2_cfg g_cfg = {
-    .scale = 0, .window_w = 0, .window_h = 0, .fullscreen = 0, .stretch = 0, .filter = FILTER_SMOOTH, .scaled_2d = 1, .texture_pack = 1, .texture_memory = 2048,
+    .scale = 0, .window_w = 0, .window_h = 0, .fullscreen = 0, .stretch = 0, .filter = FILTER_SMOOTH, .scaled_2d = 1, .texture_pack = 1, .motion_blur = 1, .texture_memory = 2048,
     .frame_limit = 1, .vsync = 1, .gamepad = 1, .deadzone = -1, .pad2 = 1, .rumble = 1, .mouse_look = 1, .mouse_sens = 4,
     .keys = KEY_DEFAULTS,
 #define PAD_DEFAULTS { \
@@ -110,6 +110,11 @@ static const char *key_text(int vk, int label, char *t, int n) {
         for (unsigned k = 0; k < NKEY_NAMES; k++) if (key_names[k].vk == vk) snprintf(t, n, "%s", label ? key_names[k].label : key_names[k].name);
     }
     return t;
+}
+/* an arrow key no control is set to: it is still that way on the D-pad, so the game's menus work after a remap */
+int cfg_arrow_free(int vk) {
+    for (int b = 0; b < CFG_NKEYS; b++) if (g_cfg.keys[b][0] == vk || g_cfg.keys[b][1] == vk) return 0;
+    return 1;
 }
 const char *cfg_key_setting(int b) { return b >= 0 && b < CFG_NKEYS ? key_setting[b] : "key_none"; }
 void cfg_key_value(int b, int label, char *out, int n) {
@@ -235,6 +240,7 @@ static void set(const char *k, char *v, int line) {
     else if (!_stricmp(k, "filter")) g_cfg.filter = !_stricmp(v, "nearest") ? FILTER_NEAREST : !_stricmp(v, "bilinear") ? FILTER_BILINEAR
                                   : !_stricmp(v, "sharp") ? FILTER_SHARP : !_stricmp(v, "fsr") ? FILTER_FSR : FILTER_SMOOTH;
     else if (!_stricmp(k, "layers_2d")) g_cfg.scaled_2d = !_stricmp(v, "scaled");
+    else if (!_stricmp(k, "motion_blur")) g_cfg.motion_blur = as_bool(v);
     else if (!_stricmp(k, "texture_dump")) g_cfg.texture_dump = as_bool(v);
     else if (!_stricmp(k, "texture_pack")) g_cfg.texture_pack = as_bool(v);
     else if (!_stricmp(k, "texture_memory")) number(v, 64, 16384, &g_cfg.texture_memory);

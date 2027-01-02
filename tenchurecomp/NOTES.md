@@ -11,6 +11,8 @@ v0.1.8) and changed only where Tenchu needed it. Many WRC-only parts are still
 in the runtime (WRC's ee_hook bodies in main.c): inert for Tenchu; the autopilot is Tenchu's now ("Autopilot"). The names
 (tenchu.ini, window title) and widescreen are Tenchu's now.
 
+**New worktree or test copy (2027-01-01, learned on BMX 2):** git does not track the generated files: `gen/`, `gen_iop/`, and in `gen_vu/` the `vu*_rec.h` and `vu*_rec_*.c` files (only the `.pcs` lists are tracked). Copy them all from a working tree. Without `gen_vu/vu1_rec.h`, `vu.c` builds the VU interpreter only and gives no error (`__has_include` fallback). The game runs, but busy scenes are sluggish and the log says `VU1 code ... not recompiled, interpreting`. Do not copy `build/obj` from another tree, or `touch` the changed sources afterwards (build.sh rebuilds only sources newer than their object). `git diff` misses staged changes and new files: use `git diff HEAD` and check `git status`.
+
 ## Build and run
 
     sh regen.sh                     # EE C code from ../disc/SLUS_211.29 into gen/ (3 s)
@@ -519,3 +521,19 @@ after the script's last entry: `AUTOPILOT=1 sh tools/route_run.sh <name> <frames
   104 of 114 textures of a mission 1 run and 108 of 113 of chapter 2-1's have the same hash (then 111 with the palettes). The rest: leftover memory beside menu pages, run-time palettes.
 - hdpack.py limit(): the model turned the menu's thin grey lines white; colours stay within 8 of the original's 3 x 3 range.
   match(): the model also made pictures 2 of 255 darker and a little bluer; each area gets its average back.
+- The save (4468 bytes) can open every mission for a test, in a private copy: 18 tables of 20 mission ranks from 0xe8, 0xa4 apart,
+  0xff = locked. The last 2 bytes are the xor of all 16-bit words before them, xor 0x3fc3.
+- Pack run in all 17 mission entries (Vulkan, scale 4, 21:9): 408 to 730 MB, nothing dropped for the 2048 MB limit.
+- Water that shakes (chapter 1 pond): the screen is copied to 128 x 112, drawn again as 224 shifted lines, and laid back over
+  the water. Above scale 1 that copy was held to the PS2 sample points (u_snap): blocks and doubled outlines. At 32:9 one of its
+  128 columns is 40 screen pixels, so plain smoothing still looked rough. A drawn picture that changes size is now read from all
+  S x S samples (samplert), so the water keeps the picture's full detail. 1:1 copies are exact as before.
+- The shake is chance: each of the 112 rows moves 0-16 of 512 pixels by itself, new every frame. Sharp, that is a zigzag, and 32:9
+  made it 2.67 times wider. water_quads: a curve through the rows, and the shift keeps its 4:3 width (hud_factor).
+- The stream's moving pattern is composed in 0x1800 first. With a pack it has S x S real detail, which the surface read at 1 of 16
+  samples: target.hd and u_snap -1 read it all near, as before far away. Without a pack nothing changes there.
+- Dark thin lines beside posts and rocks in water: the copy is empty (alpha 0, black) where they stand, and smoothing mixed that
+  black in at the border (frame alpha is above 0x80, so the alpha test let it through). samplert leaves empty samples out.
+- Stealth kills looked soft with a pack: every texture was replaced, but the game lays the last frame, slightly enlarged, half
+  over each new one (512 wide, CT24, ABCD 0121 with FIX). `motion_blur = 0` (menu: Motion blur) leaves that draw out; 1 is the default.
+- An arrow key no control is set to acts as the D-pad (cfg_arrow_free), so a remap cannot take the game's menus away.

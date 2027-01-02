@@ -258,6 +258,7 @@ static item *oldest_unused(void) {   /* loaded, not drawn in the last 2 presents
    0: later, once the images being freed are gone (only the shortfall is freed, Codex). -1: nothing more can be freed. */
 static int make_room(size_t need, size_t ahead) {
     size_t limit = (size_t)g_cfg.texture_memory << 20;
+    if (ahead + need > limit) return 0;   /* the ones ahead go first: freeing would not help this one yet (Codex) */
     if (n_loaded >= MAX_LOADED) { item *old = oldest_unused(); if (!old) return -1; unload(old); n_evicts++; }
     while (loaded_bytes + ahead + need > limit) {
         item *old = oldest_unused();

@@ -80,6 +80,22 @@ vec4 samplef(int l, vec2 uv0, bool lin) {
   return mix(mix(fetchl(l, i), fetchl(l, i + ivec2(1, 0)), f.x), mix(fetchl(l, i + ivec2(0, 1)), fetchl(l, i + ivec2(1, 1)), f.x), f.y);
 }
 vec4 samplel(int l, vec2 uv0, bool lin) { return floor(samplef(l, uv0, lin)); }
+int edgeq(int q, int m, int mn, int mx, int sz, int s) { return m == 1 ? clamp(q, 0, sz * s - 1) : m == 2 ? clamp(q, mn * s, mx * s + s - 1) : q; }
+vec4 fetchrt(ivec2 q) {
+  q.x = edgeq(q.x, u_wrap.x, u_region.x, u_region.y, int(u_tsize.x), int(u_tmap.x));
+  q.y = edgeq(q.y, u_wrap.y, u_region.z, u_region.w, int(u_tsize.y), int(u_tmap.y));
+  ivec2 c = ivec2(floor(vec2(q) / u_tmap.xy)); g_sub = q - c * ivec2(u_tmap.xy); return fetchl(0, c); }
+vec4 samplert(vec2 uv, bool lin) {
+  if (!lin) return fetchrt(ivec2(floor(uv * u_tmap.xy + 0.001)));
+  vec2 p = (uv - 0.5) * u_tmap.xy; ivec2 i = ivec2(floor(p)); vec2 f = p - floor(p);
+  vec4 a = fetchrt(i), b = fetchrt(i + ivec2(1, 0)), c = fetchrt(i + ivec2(0, 1)), d = fetchrt(i + ivec2(1, 1));
+  vec4 r = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  if (u_atst == 5 && u_aref > 0) {
+    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y) * vec4(greaterThan(vec4(a.a, b.a, c.a, d.a), vec4(0.0)));
+    float s = w.x + w.y + w.z + w.w; if (s > 0.0) r.rgb = (a.rgb * w.x + b.rgb * w.y + c.rgb * w.z + d.rgb * w.w) / s;
+  }
+  return floor(r + 0.01);
+}
 vec4 samplehd(vec2 uv, vec2 dx, vec2 dy) {
   float e = dot(dx, dx) + dot(dy, dy), d = 2.0 * abs(dx.x * dy.y - dx.y * dy.x);
   float p1 = sqrt(e + d), p2 = sqrt(max(e - d, 0.0)), mj = 0.5 * (p1 + p2), mn = 0.5 * (p1 - p2);
@@ -108,14 +124,22 @@ void main() {
   if (u_tme == 1) {
     vec2 uv = u_fst == 1 ? v_tex.xy : v_tex.xy / v_tex.z * u_tsize;
     vec2 tdx = dFdx(uv), tdy = dFdy(uv);
-    if (u_snap > 1) {
-      ivec2 k = ivec2(gl_FragCoord.xy) % u_snap; vec2 d = dFdx(uv) * float(k.x) + dFdy(uv) * float(k.y);
+    float gx = length(tdx) * u_tmap.x, gy = length(tdy) * u_tmap.x;
+    bool resized = u_snap > 1 && u_tmap.x > 1.0 && u_mxl == 0 && ((gx > 0.01 && abs(gx - 1.0) > 0.01) || (gy > 0.01 && abs(gy - 1.0) > 0.01));
+    if (u_snap > 1 && !resized) {
+      ivec2 k = ivec2(gl_FragCoord.xy) % u_snap; vec2 d = tdx * float(k.x) + tdy * float(k.y);
       uv -= d;
       if (u_tmap.x > 1.0) g_sub = ivec2(floor(d * u_tmap.xy + 0.001));
     }
     vec4 t;
     float lod = u_lcm == 1 ? u_mipk : log2(1.0 / max(abs(u_fst == 1 ? 1.0 : v_tex.z), 1e-30)) * float(1 << u_mipl) + u_mipk;
-    if (u_mmin == 8) t = samplehd(uv, tdx, tdy);
+    if (resized) t = samplert(uv, u_linear == 1);
+    else if (u_snap == -1) {
+      float far = clamp(log2(max(max(gx, gy), 1e-6)) / log2(u_tmap.x), 0.0, 1.0);
+      t = samplert(uv, true); g_sub = ivec2(0);
+      if (far > 0.0) t = floor(mix(t, samplel(0, uv, true), far) + 0.01);
+    }
+    else if (u_mmin == 8) t = samplehd(uv, tdx, tdy);
     else if (u_mxl == 0 || lod <= 0.0) t = samplel(0, uv, u_linear == 1);
     else {
       bool inlin = u_mmin == 4 || u_mmin == 5, between = u_mmin == 3 || u_mmin == 5;

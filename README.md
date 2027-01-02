@@ -91,7 +91,8 @@ or down, or the game pauses. In `tenchu.ini`, `mouse_sens` sets the speed (1 to
 Both settings are also in the Esc menu under "Remap keyboard and mouse", with
 every key. Left, right, middle and the two side mouse buttons can be bound
 there (`mouse1` to `mouse5` in `tenchu.ini`). With mouse look on, they work
-once a click in the window has caught the mouse.
+once a click in the window has caught the mouse. An arrow key that no
+control uses still moves the choice in the game's menus.
 
 ## God mode
 
@@ -128,6 +129,9 @@ Packs made for PCSX2 do not work here.
 `texture_memory` in `tenchu.ini` is the graphics memory in MB a pack may use
 (2048; 64 to 16384). Lower it on a card with 4 GB or less. Movies stay as
 they are.
+
+"Motion blur" in the same menu is the original's blur in stealth kills, on by
+default. Off keeps those scenes sharp (`motion_blur = 0` in `tenchu.ini`).
 
 ## Screenshots
 

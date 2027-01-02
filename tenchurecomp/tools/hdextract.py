@@ -36,6 +36,8 @@ def iso_files(f):
         if lba in seen:   # a folder inside itself
             raise SystemExit("the disc image is damaged: its folders form a loop")
         seen.add(lba)
+        if lba * 2048 + size > end:
+            raise SystemExit("the disc image is cut off or damaged: a folder runs past its end")
         d, i = read(lba, size), 0
         while i < len(d):
             n = d[i]
@@ -43,6 +45,8 @@ def iso_files(f):
                 i = (i // 2048 + 1) * 2048
                 continue
             r = d[i:i + n]
+            if n < 34 or len(r) < n or 33 + r[32] > n:
+                raise SystemExit("the disc image is damaged: a folder entry is cut off")
             i += n
             ext, length = struct.unpack_from("<I", r, 2)[0], struct.unpack_from("<I", r, 10)[0]
             name = r[33:33 + r[32]]
@@ -63,7 +67,8 @@ def iso_files(f):
 
 
 def unswizzle8(data, w, h):
-    """Pixels the game uploads as CT32 (w/2 x h/2) and draws as T8: runtime/gs_mem.c has the same layouts."""
+    """Pixels the game uploads as CT32 (w/2 x h/2) and draws as T8: runtime/gs_mem.c has the same layouts.
+    None when the size does not cover the same memory both ways."""
     blk32 = np.array([[0, 1, 4, 5, 16, 17, 20, 21], [2, 3, 6, 7, 18, 19, 22, 23],
                       [8, 9, 12, 13, 24, 25, 28, 29], [10, 11, 14, 15, 26, 27, 30, 31]])
     col32 = np.array([[0, 1, 4, 5, 8, 9, 12, 13], [2, 3, 6, 7, 10, 11, 14, 15]])
@@ -78,7 +83,10 @@ def unswizzle8(data, w, h):
     block = ((y >> 6) * max(1, w // 128) + (x >> 7)) * 32 + blk32[(y >> 4) & 3, (x >> 4) & 7]
     col, r = (y >> 2) & 3, y & 3
     word = col32[r & 1, (x & 7) ^ ((((r >> 1) ^ col) & 1) << 2)]
-    return vram[block * 256 + col * 64 + word * 4 + (r >> 1) + ((x >> 3) & 1) * 2].tobytes()
+    at = block * 256 + col * 64 + word * 4 + (r >> 1) + ((x >> 3) & 1) * 2
+    if not np.array_equal(np.unique(at), (np.unique(words)[:, None] * 4 + np.arange(4)).ravel()):
+        return None
+    return vram[at].tobytes()
 
 
 def decode(data, clut, w, h, bpp):
@@ -147,6 +155,9 @@ def find_textures(d):
                 continue
             if bpp == 8:
                 pixels = unswizzle8(pixels, w, h)
+                if pixels is None:
+                    print("  skipped K2Tx at 0x%x: swizzled %dx%d" % (o, w, h))
+                    continue
             else:
                 print("  K2Tx at 0x%x: swizzled T4, not handled, taken as linear" % o)
         # more palettes may follow the first one (enemies in other clothes); nothing in the header counts them
@@ -190,7 +201,12 @@ def work(job):
             if key not in seen and not os.path.exists(name):   # another worker's, or texture_dump's: the same picture
                 rgba = np.ascontiguousarray(pix).view(np.uint8).reshape(*pix.shape, 4)
                 Image.fromarray(rgba, "RGBA").save(name + ".%d" % os.getpid(), "PNG")
-                os.replace(name + ".%d" % os.getpid(), name)
+                try:
+                    os.replace(name + ".%d" % os.getpid(), name)
+                except PermissionError:   # Windows, when another worker is just writing the same picture
+                    if not os.path.exists(name):
+                        raise
+                    os.remove(name + ".%d" % os.getpid())
             seen.add(key)
     return rows
 
@@ -204,6 +220,7 @@ def self_check():
     assert tex_hash(pix) == x
     ramp = (np.arange(128 * 64) % 251).astype(np.uint8).tobytes()
     assert sorted(unswizzle8(ramp, 128, 64)) == sorted(ramp)  # a permutation, nothing lost
+    assert unswizzle8(bytes(4), 2, 2) is None and unswizzle8(bytes(130 * 128), 130, 128) is None
     clut = np.arange(256, dtype="<u4").tobytes()
     k2 = struct.pack("<4sIIIHHIHHHH", b"K2Tx", 32, 36, 1060, 2, 2, 0, 1, 5, 0, 7) + bytes(4) + b"\1\2\3\x80" * 512 + b"\xff" * 1024
     assert [t[6] for t in find_textures(k2)] == [0, 1]   # two palettes, then something else

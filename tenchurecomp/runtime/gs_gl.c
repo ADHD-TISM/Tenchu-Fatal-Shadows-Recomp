@@ -520,6 +520,24 @@ static const char *fs_src =
     "  return mix(mix(fetchl(l, i), fetchl(l, i + ivec2(1, 0)), f.x), mix(fetchl(l, i + ivec2(0, 1)), fetchl(l, i + ivec2(1, 1)), f.x), f.y);\n"
     "}\n"
     "vec4 samplel(int l, vec2 uv0, bool lin) { return floor(samplef(l, uv0, lin)); }\n"
+    /* a drawn picture that changes size (Tenchu's water: the screen copied to a quarter, rows shaken, laid back over it):
+       smooth between all its S x S samples, so the copies keep the picture's full detail */
+    "int edgeq(int q, int m, int mn, int mx, int sz, int s) { return m == 1 ? clamp(q, 0, sz * s - 1) : m == 2 ? clamp(q, mn * s, mx * s + s - 1) : q; }\n"
+    "vec4 fetchrt(ivec2 q) {\n"
+    "  q.x = edgeq(q.x, u_wrap.x, u_region.x, u_region.y, int(u_tsize.x), int(u_tmap.x));\n"
+    "  q.y = edgeq(q.y, u_wrap.y, u_region.z, u_region.w, int(u_tsize.y), int(u_tmap.y));\n"
+    "  ivec2 c = ivec2(floor(vec2(q) / u_tmap.xy)); g_sub = q - c * ivec2(u_tmap.xy); return fetchl(0, c); }\n"
+    "vec4 samplert(vec2 uv, bool lin) {\n"
+    "  if (!lin) return fetchrt(ivec2(floor(uv * u_tmap.xy + 0.001)));\n"
+    "  vec2 p = (uv - 0.5) * u_tmap.xy; ivec2 i = ivec2(floor(p)); vec2 f = p - floor(p);\n"
+    "  vec4 a = fetchrt(i), b = fetchrt(i + ivec2(1, 0)), c = fetchrt(i + ivec2(0, 1)), d = fetchrt(i + ivec2(1, 1));\n"
+    "  vec4 r = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n"
+    "  if (u_atst == 5 && u_aref > 0) {\n"   /* cut out by alpha: an empty sample gives no colour (dark lines round posts in the pond) */
+    "    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y) * vec4(greaterThan(vec4(a.a, b.a, c.a, d.a), vec4(0.0)));\n"
+    "    float s = w.x + w.y + w.z + w.w; if (s > 0.0) r.rgb = (a.rgb * w.x + b.rgb * w.y + c.rgb * w.z + d.rgb * w.w) / s;\n"
+    "  }\n"
+    "  return floor(r + 0.01);\n"
+    "}\n"
     /* a texture pack's picture: its own mip levels, chosen by texels a pixel. Up to 4 samples along the longer side
        of the pixel's footprint: one alone blurs ground and walls seen at a slant */
     "vec4 samplehd(vec2 uv, vec2 dx, vec2 dy) {\n"
@@ -551,14 +569,22 @@ static const char *fs_src =
     "  if (u_tme == 1) {\n"
     "    vec2 uv = u_fst == 1 ? v_tex.xy : v_tex.xy / v_tex.z * u_tsize;\n"
     "    vec2 tdx = dFdx(uv), tdy = dFdy(uv);\n"
-    "    if (u_snap > 1) {\n"   /* address the texture as at the block's GS sample point */
-    "      ivec2 k = ivec2(gl_FragCoord.xy) % u_snap; vec2 d = dFdx(uv) * float(k.x) + dFdy(uv) * float(k.y);\n"
+    "    float gx = length(tdx) * u_tmap.x, gy = length(tdy) * u_tmap.x;\n"   /* samples a pixel; 0 = the same all along (a line's thickness) */
+    "    bool resized = u_snap > 1 && u_tmap.x > 1.0 && u_mxl == 0 && ((gx > 0.01 && abs(gx - 1.0) > 0.01) || (gy > 0.01 && abs(gy - 1.0) > 0.01));\n"
+    "    if (u_snap > 1 && !resized) {\n"   /* address the texture as at the block's GS sample point */
+    "      ivec2 k = ivec2(gl_FragCoord.xy) % u_snap; vec2 d = tdx * float(k.x) + tdy * float(k.y);\n"
     "      uv -= d;\n"
     "      if (u_tmap.x > 1.0) g_sub = ivec2(floor(d * u_tmap.xy + 0.001));\n"   /* and keep the drawn picture's detail */
     "    }\n"
     "    vec4 t;\n"
     "    float lod = u_lcm == 1 ? u_mipk : log2(1.0 / max(abs(u_fst == 1 ? 1.0 : v_tex.z), 1e-30)) * float(1 << u_mipl) + u_mipk;\n"
-    "    if (u_mmin == 8) t = samplehd(uv, tdx, tdy);\n"
+    "    if (resized) t = samplert(uv, u_linear == 1);\n"
+    "    else if (u_snap == -1) {\n"   /* a 3D surface with a pattern composed from a texture pack: its S x S detail near, one sample a pixel far */
+    "      float far = clamp(log2(max(max(gx, gy), 1e-6)) / log2(u_tmap.x), 0.0, 1.0);\n"
+    "      t = samplert(uv, true); g_sub = ivec2(0);\n"
+    "      if (far > 0.0) t = floor(mix(t, samplel(0, uv, true), far) + 0.01);\n"
+    "    }\n"
+    "    else if (u_mmin == 8) t = samplehd(uv, tdx, tdy);\n"
     "    else if (u_mxl == 0 || lod <= 0.0) t = samplel(0, uv, u_linear == 1);\n"
     "    else {\n"
     "      bool inlin = u_mmin == 4 || u_mmin == 5, between = u_mmin == 3 || u_mmin == 5;\n"
@@ -679,6 +705,7 @@ typedef struct {
     u32 fbp, fbw, psm, w, hmax;
     dtex tex;
     int dirty;
+    int hd;                  /* its last draw used a texture pack's picture: S x S real detail */
     u32 clean;               /* page rows already written back since the last draw */
     u64 synced_frame; u32 synced_rows;   /* rows written back for textures this frame (sync_for_texture) */
     u32 want_rows;                       /* page rows textures read this frame: captured at present */
@@ -1691,6 +1718,41 @@ static float hud_factor(void) {
     int an, ad; ws_aspect(mode, &an, &ad);
     return (4.0f * ad) / (3.0f * an);
 }
+/* Tenchu's water ripple: the screen copied to 128 x 112 as lines, one under the other, each moved 0-16 of 512 pixels by
+   chance. Drawn as they are, S times sharper than a PS2, that is a zigzag, and a wide screen stretches it further. */
+static int water_rows(const gs_draw_state *st, const gs_vertex *v, u32 n, float tmap, float tsize) {
+    if (S < 2 || tmap <= 1.0f || !st->fst || st->ztst != 1 || n < 32 || (n & 1) || v[0].x != 0 || v[1].x < 1 || v[1].x * 2 > tsize) return 0;
+    for (u32 i = 0; i < n; i += 2)
+        if (v[i].x != v[0].x || v[i + 1].x != v[1].x || v[i].y != v[0].y + (float)(i / 2) || v[i + 1].y != v[i].y ||
+            fabsf(v[i].s) > 32.0f || fabsf(v[i + 1].s - tsize) > 40.0f) return 0;   /* each row: the picture's whole width */
+    return 1;
+}
+/* The rows become one surface: a curve through them (quadratic B-spline, a row's value at its middle) in S steps a row,
+   and the shift keeps the width it has on a 4:3 picture. 6 * S vertices a row: n * 3 * S <= MAXV * 3 */
+static u32 water_quads(gs_vertex *q, const gs_vertex *v, u32 n, float tsize) {
+    float k = hud_factor(); u32 rows = n / 2, m = 0;
+    if (n * (u32)S > MAXV) rows = MAXV / (2 * (u32)S);
+    float lines = roundf((v[n - 2].t - v[0].t) / (float)(n / 2 - 1));   /* of the picture a row: 2 */
+    gs_vertex e[2] = { v[0], v[1] };
+    for (u32 i = 0; i <= rows * (u32)S; i++) {
+        u32 r = i / (u32)S, r0, r2; float f = (float)(i % (u32)S) / (float)S;
+        if (r >= rows) { r = rows - 1; f = 1.0f; }
+        r0 = r ? r - 1 : 0; r2 = r + 1 < rows ? r + 1 : r;
+        float w0 = 0.5f * (1 - f) * (1 - f), w2 = 0.5f * f * f, w1 = 1 - w0 - w2;
+        gs_vertex g[2];
+        for (int s = 0; s < 2; s++) {
+            const gs_vertex *a = v + r0 * 2 + s, *b = v + r * 2 + s, *c = v + r2 * 2 + s;
+            float still = s ? tsize : 0.0f;
+            g[s] = *b; g[s].y = b->y + f;
+            g[s].s = still + (w0 * a->s + w1 * b->s + w2 * c->s - still) * k;
+            still = (g[s].y - v[0].y) * lines;
+            g[s].t = still + (w0 * a->t + w1 * b->t + w2 * c->t - still) * k;
+        }
+        if (i) { q[m++] = e[0]; q[m++] = e[1]; q[m++] = g[0]; q[m++] = e[1]; q[m++] = g[1]; q[m++] = g[0]; }
+        e[0] = g[0]; e[1] = g[1];
+    }
+    return m;
+}
 /* how a batch is cut must not hang on timing: scene_sprites asks what follows the last pair */
 void gsgl_flush_idle(void) { if (!(have && cur.prim == 2 && nv && (vrun[nv / 3 - 1] & 3) == 2)) gsgl_flush(); }
 /* Flames, glows and the other sprites in the 3D scene: flat squares too, but depth tested behind the HUD's depth
@@ -1946,6 +2008,9 @@ static void gsgl_flush_(void) {
         if (x < xmin) xmin = x; if (x > xmax) xmax = x;
         if (y < ymin) ymin = y; if (y > ymax) ymax = y;
     }
+    /* motion_blur = 0: leave out the stealth kill's blur, the other frame buffer laid enlarged over this one (mixed by FIX) */
+    if (!g_cfg.motion_blur && st.tme && st.fst && st.abe && !st.alpha_a && st.alpha_b == 1 && st.alpha_c == 2 && st.alpha_d == 1 && st.prim == 2 && n == 6 &&
+        st.tpsm == PSMCT24 && st.fpsm == PSMCT32 && st.tbp != st.fbp && st.tbw == st.fbw && st.ztst == 2 && xmax - xmin >= 512.0f && fabsf((vb[1].s - vb[2].s) - (vb[1].x - vb[2].x)) > 1.0f && flat_rects(vb, n)) return;
     if (xmax < (float)st.scx0 - 1 || xmin > (float)st.scx1 + 1 || ymax < (float)st.scy0 - 1 || ymin > (float)st.scy1 + 1) {
         n_culled++;
         return;
@@ -1977,7 +2042,7 @@ static void gsgl_flush_(void) {
 
     u64 tc0 = __rdtsc();
     /* texture */
-    dtex tex = 0; float tmx = 1, tmy = 1, tox = 0, toy = 0; int rt24 = 0;
+    dtex tex = 0; float tmx = 1, tmy = 1, tox = 0, toy = 0; int rt24 = 0, src_hd = 0;
     /* Mipmapping (TEX1 MXL > 0, MMIN 2..5). The game uploads only the levels
      * from the needed level of detail down (vif1_intc_handler 0x107668), so a
      * distant object's TEX0 base (level 0) is often TBP 0. If no vertex can
@@ -2006,7 +2071,7 @@ static void gsgl_flush_(void) {
         target *src = is_color_psm(st.tpsm) ? find_target(st.tbp, st.tbw, st.tpsm, &tyoff) : 0;
         if (src) {
             tex = src->tex; tmx = tmy = (float)S; toy = (float)(tyoff * S);
-            rt24 = st.tpsm == PSMCT24;
+            rt24 = st.tpsm == PSMCT24; src_hd = src->hd;
             if (src == t) {   /* sampling the target being drawn: work from a copy */
                 int w = t->w * S, h = TH * S;
                 if (!fb_tex || fb_w != w || fb_h != h) {
@@ -2094,8 +2159,11 @@ static void gsgl_flush_(void) {
     u->fogcol[0] = (float)(st.fogcol & 0xff); u->fogcol[1] = (float)((st.fogcol >> 8) & 0xff); u->fogcol[2] = (float)((st.fogcol >> 16) & 0xff);
     u->fba = st.fba;
     /* a texture that is a drawn picture holds S x S samples a pixel: the copies that make the screen
-       (and every effect) must carry them over, or the picture drops to 1x there */
-    u->snap = snap ? snap : (S > 1 && st.tme && u->tmap[0] > 1.0f ? S : 0);
+       (and every effect) must carry them over, or the picture drops to 1x there. Not a surface in the 3D scene (water
+       with a pattern the game composed at 1x): that is read as any texture, smooth between its pixels */
+    u->snap = snap ? snap : (S > 1 && st.tme && u->tmap[0] > 1.0f && (st.ztst == 1 || st.fst || st.prim != 2 || flat_rects(vb, n)) ? S :
+        S > 1 && st.tme && u->tmap[0] > 1.0f && st.mmag && !st.mxl && src_hd ? -1 : 0);
+    if (cm[0] | cm[1] | cm[2]) t->hd = rep != 0;
     if (st.abe) {
         int as = st.alpha_a == 0, bs = st.alpha_b == 0, ds = st.alpha_d == 0;
         int ad = st.alpha_a == 1, bd = st.alpha_b == 1, dd = st.alpha_d == 1;
@@ -2169,7 +2237,8 @@ static void gsgl_flush_(void) {
                                  A one-pixel GL line covered 1 row of S: Tenchu's water ripple (224 lines of the
                                  picture, each shifted) left the other rows unshifted, as stripes */
         static gs_vertex q[MAXV * 3]; u32 m = 0;
-        for (u32 i = 0; i + 1 < n; i += 2) {
+        if (water_rows(&st, vb, n, B.u.tmap[0], B.u.tsize[0])) m = water_quads(q, vb, n, B.u.tsize[0]);
+        else for (u32 i = 0; i + 1 < n; i += 2) {
             gs_vertex a = vb[i], b = vb[i + 1], a2 = a, b2 = b;
             if (fabsf(b.x - a.x) >= fabsf(b.y - a.y)) { a2.y += 1.0f; b2.y += 1.0f; } else { a2.x += 1.0f; b2.x += 1.0f; }
             q[m++] = a; q[m++] = b; q[m++] = a2; q[m++] = b; q[m++] = b2; q[m++] = a2;
