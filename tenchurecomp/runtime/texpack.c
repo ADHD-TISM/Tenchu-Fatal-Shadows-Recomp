@@ -359,11 +359,20 @@ const texrep *texpack_get(u64 hash, u32 w, u32 h) {
     return NULL;   /* P_READY: admit_ready, at the next present */
 }
 
+/* HD textures switched off: give up the pictures on their way. The loaded ones stay, for switching back on */
+static void drop_pending(void) {
+    AcquireSRWLockExclusive(&q_lock);
+    while (q_tail != q_head) queue[q_tail++ & 511]->state = P_IDLE;
+    ReleaseSRWLockExclusive(&q_lock);
+    while (n_up) drop_ready(up_q[--n_up], 0);
+    for (int i = 0; i < n_items && waiting_bytes; i++) if (items[i].state == P_READY) drop_ready(&items[i], 0);
+}
+
 void texpack_frame(void) {
     frame_no++;
     uploaded_this_frame = 0;
-    run_uploads();
-    admit_ready();
+    if (g_cfg.texture_pack) { run_uploads(); admit_ready(); }
+    else drop_pending();
     size_t limit = (size_t)g_cfg.texture_memory << 20;
     while (n_loaded && loaded_bytes > limit) {
         item *old = oldest_unused();

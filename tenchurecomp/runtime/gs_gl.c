@@ -393,6 +393,8 @@ static void handle_close(void) {
 }
 void gsgl_pump(void) {
     MSG m;
+    /* PeekMessage alone is not enough: Windows marked the running game "not responding" for over a minute */
+    MsgWaitForMultipleObjectsEx(0, NULL, 0, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
     if (mouse_cap) {   /* let go for the menu or another window; follow window moves and full screen */
         extern volatile int g_menu_visible;
@@ -2228,6 +2230,10 @@ static void gsgl_flush_(void) {
             int *mn = &B.u.region[2 * a], *mx = &B.u.region[2 * a + 1];
             if (B.u.wrap[a] == 2) { *mn *= K; *mx = *mx * K + K - 1; }            /* region clamp */
             else if (B.u.wrap[a] == 3) { *mn = (*mn * K) | (K - 1); *mx *= K; }   /* region repeat: mask, fix */
+            else continue;
+            /* no mip level whose texels reach over the region's edge into the picture beside it */
+            int edges = B.u.wrap[a] == 2 ? *mn | (*mx + 1) : *mx | (*mn + 1);
+            while (edges & ((1 << B.u.mxl) - 1)) B.u.mxl--;
         }
         if (B.u.fst) for (u32 i = 0; i < n; i++) { vb[i].s *= (float)K; vb[i].t *= (float)K; }
     }
